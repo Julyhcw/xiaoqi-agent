@@ -1,0 +1,62 @@
+diff --git a/main/audio/codecs/no_audio_codec.cc b/main/audio/codecs/no_audio_codec.cc
+index 14256df..6a1ba8b 100644
+--- a/main/audio/codecs/no_audio_codec.cc
++++ b/main/audio/codecs/no_audio_codec.cc
+@@ -71,6 +71,12 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
+         }
+     };
+     ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
++    {
++        // Output on BOTH slots so MAX98357A works regardless of SD_MODE (Left/Right/Mix)
++        i2s_std_config_t tx_both = std_cfg;
++        tx_both.slot_cfg.slot_mask = I2S_STD_SLOT_BOTH;
++        ESP_ERROR_CHECK(i2s_channel_reconfig_std_slot(tx_handle_, &tx_both.slot_cfg));
++    }
+     InitTxDmaTracking(chan_cfg);
+     ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &std_cfg));
+     ESP_LOGI(TAG, "Duplex channels created");
+diff --git a/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc b/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
+index 431cc43..42e73d6 100644
+--- a/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
++++ b/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
+@@ -85,7 +85,7 @@ private:
+         io_config.cs_gpio_num = DISPLAY_CS_PIN;
+         io_config.dc_gpio_num = DISPLAY_DC_PIN;
+         io_config.spi_mode = DISPLAY_SPI_MODE;
+-        io_config.pclk_hz = 40 * 1000 * 1000;
++        io_config.pclk_hz = 10 * 1000 * 1000;
+         io_config.trans_queue_depth = 10;
+         io_config.lcd_cmd_bits = 8;
+         io_config.lcd_param_bits = 8;
+@@ -109,9 +109,9 @@ private:
+         ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io, &panel_config, &panel));
+ #endif
+         
+-        esp_lcd_panel_reset(panel);
+-
+-        esp_lcd_panel_init(panel);
++        ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
++        ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
++        ESP_LOGI(TAG, "LCD panel initialized (pclk=%dHz, mode=%d)", io_config.pclk_hz, io_config.spi_mode);
+         esp_lcd_panel_invert_color(panel, DISPLAY_INVERT_COLOR);
+         esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
+         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+diff --git a/main/boards/bread-compact-wifi-lcd/config.h b/main/boards/bread-compact-wifi-lcd/config.h
+index 12d3802..e7d94c4 100644
+--- a/main/boards/bread-compact-wifi-lcd/config.h
++++ b/main/boards/bread-compact-wifi-lcd/config.h
+@@ -3,11 +3,12 @@
+ 
+ #include <driver/gpio.h>
+ 
+-#define AUDIO_INPUT_SAMPLE_RATE  16000
++// Duplex I2S 共用时钟按输出采样率 24000Hz 驱动，输入同步改为 24000 以便 AudioService 自动重采样到 16000
++#define AUDIO_INPUT_SAMPLE_RATE  24000
+ #define AUDIO_OUTPUT_SAMPLE_RATE 24000
+ 
+ // 如果使用 Duplex I2S 模式，请注释下面一行
+-#define AUDIO_I2S_METHOD_SIMPLEX
++// #define AUDIO_I2S_METHOD_SIMPLEX
+ 
+ #ifdef AUDIO_I2S_METHOD_SIMPLEX
+ 

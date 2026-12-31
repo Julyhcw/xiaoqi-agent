@@ -1,0 +1,1 @@
+# 将私有 .mp3 / .wav / .flac 放入此目录，qi-agent 将以只读方式挂载到 /app/music 作为本地音乐曲库

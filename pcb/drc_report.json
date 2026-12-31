@@ -1,0 +1,233 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-30T21:11:17",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "Footprint component type doesn't match footprint pads",
+            "key": "footprint_type_mismatch"
+        }
+    ],
+    "included_severities": [
+        "error",
+        "warning",
+        "exclusion"
+    ],
+    "kicad_version": "10.0.9",
+    "schematic_parity": [],
+    "source": "xiaozhi_carrier.kicad_pcb",
+    "unconnected_items": [],
+    "violations": [
+        {
+            "description": "当前配置中不包含封装库 'Connector_PinHeader_2.54mm'",
+            "items": [
+                {
+                    "description": "封装 J1",
+                    "pos": {
+                        "x": 16.5,
+                        "y": 3.3
+                    },
+                    "uuid": "58d870ee-90b0-464f-949f-44c5877299ae"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'Connector_PinHeader_2.54mm'",
+            "items": [
+                {
+                    "description": "封装 J2",
+                    "pos": {
+                        "x": 41.9,
+                        "y": 3.3
+                    },
+                    "uuid": "79d5796c-1fd4-4a4a-ad21-907b44ff927d"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'Connector_PinHeader_2.54mm'",
+            "items": [
+                {
+                    "description": "封装 J_AUDIO",
+                    "pos": {
+                        "x": 11.5,
+                        "y": 21.08
+                    },
+                    "uuid": "052c62d0-3abc-4842-a34c-8d6759b2d70e"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'Connector_PinHeader_2.54mm'",
+            "items": [
+                {
+                    "description": "封装 J_LCD",
+                    "pos": {
+                        "x": 48.0,
+                        "y": 18.54
+                    },
+                    "uuid": "e119d73c-1d17-4842-bba1-4f6c9a0bb0ee"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'Connector_PinHeader_2.54mm'",
+            "items": [
+                {
+                    "description": "封装 J_SHT40",
+                    "pos": {
+                        "x": 48.0,
+                        "y": 41.4
+                    },
+                    "uuid": "983eac6f-8a49-4f67-ad4e-2f5b6cfb136b"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'Connector_PinHeader_2.54mm'",
+            "items": [
+                {
+                    "description": "封装 J_BTN",
+                    "pos": {
+                        "x": 48.0,
+                        "y": 10.92
+                    },
+                    "uuid": "3140a63f-d520-45a0-8c0d-24f1480ea3d1"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'Capacitor_THT'",
+            "items": [
+                {
+                    "description": "封装 C3",
+                    "pos": {
+                        "x": 29.2,
+                        "y": 5.84
+                    },
+                    "uuid": "153ddc2c-b61b-4024-a6b9-287d98758d41"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'Capacitor_THT'",
+            "items": [
+                {
+                    "description": "封装 C1",
+                    "pos": {
+                        "x": 29.2,
+                        "y": 36.32
+                    },
+                    "uuid": "4dc65ba3-1ced-499e-8690-9bc6682df7d8"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'Capacitor_THT'",
+            "items": [
+                {
+                    "description": "封装 C2",
+                    "pos": {
+                        "x": 29.2,
+                        "y": 46.48
+                    },
+                    "uuid": "1528b381-38c5-4506-9dc6-a58c2d7ea8ca"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'MountingHole'",
+            "items": [
+                {
+                    "description": "封装 H1",
+                    "pos": {
+                        "x": 3.8,
+                        "y": 3.8
+                    },
+                    "uuid": "bfa6fc77-fe7c-4f05-b368-8b2bbe529a3f"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'MountingHole'",
+            "items": [
+                {
+                    "description": "封装 H2",
+                    "pos": {
+                        "x": 50.2,
+                        "y": 3.8
+                    },
+                    "uuid": "1db60612-b97b-4da3-9b73-aec186a132b1"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'MountingHole'",
+            "items": [
+                {
+                    "description": "封装 H3",
+                    "pos": {
+                        "x": 3.8,
+                        "y": 56.2
+                    },
+                    "uuid": "a377263a-e2b2-4296-b344-0e97f28d7028"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        },
+        {
+            "description": "当前配置中不包含封装库 'MountingHole'",
+            "items": [
+                {
+                    "description": "封装 H4",
+                    "pos": {
+                        "x": 50.2,
+                        "y": 56.2
+                    },
+                    "uuid": "7ddd7b36-620c-44a5-923e-d24af75aee51"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_issues"
+        }
+    ]
+}

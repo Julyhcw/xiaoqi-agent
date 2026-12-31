@@ -1,0 +1,41 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Secrets & Environment Files (NEVER commit real keys/cookies)
+.env
+**/.env
+**/.env.*
+!**/.env*.example
+
+# Python
+**/.venv/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/*.egg-info/
+
+# Runtime & User Data
+qi-agent/data/
+deploy/data/
+deploy/music/*
+!deploy/music/.gitkeep
+
+# Local ESP-IDF upstream checkout & build outputs (tracked via firmware/ patch + sdkconfig)
+xiaozhi-esp32/
+
+# Legacy pre-migration deploy templates (replaced by native qi-agent voice gateway)
+deploy/xiaozhi-server.Dockerfile
+deploy/xiaozhi-server-config.example.yaml
+
+# Redundant intermediate 3D STLs (ready-to-print multi-color STLs are packaged in enclosure/xiaozhi_retro_tv_3dprint_pack.zip)
+enclosure/xiaozhi_enclosure_assembly_solid_*.stl
+enclosure/xiaozhi_enclosure_assembly_section.stl
+enclosure/xiaozhi_enclosure_assembly.stl
+enclosure/xiaozhi_*.stl
+
+# Local KiCad editor UI state
+pcb/*.kicad_prl

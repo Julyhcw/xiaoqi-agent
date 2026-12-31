@@ -1,0 +1,43 @@
+services:
+  netease-api:
+    build:
+      context: ./netease-api
+      dockerfile: Dockerfile
+    container_name: netease-api
+    restart: unless-stopped
+    # 仅在 Docker 内网对 qi-agent 暴露，不映射公网端口
+    expose:
+      - "3000"
+    mem_limit: 160m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/inner/version').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  qi-agent:
+    build:
+      context: ../qi-agent
+      dockerfile: Dockerfile
+    container_name: qi-agent
+    restart: unless-stopped
+    depends_on:
+      - netease-api
+    env_file:
+      - ../qi-agent/.env
+    volumes:
+      - ../qi-agent/llm_models.py:/app/llm_models.py:ro
+      - ../qi-agent/prompts.yaml:/app/prompts.yaml:ro
+      - ./data/agent_users:/app/data/users
+      - ./music:/app/music:ro
+    ports:
+      # WebSocket 语音通道（与 8003 共用同一单进程，兼容已有安全组规则）
+      - "8000:8003"
+      # HTTP OTA 与健康检查 / OpenAI 兼容接口
+      - "8003:8003"
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

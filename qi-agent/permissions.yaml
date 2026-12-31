@@ -1,0 +1,48 @@
+# 权限配置文件
+# 默认权限（业务员标准）- 无需配置，默认生效
+# 只有需要"额外权限"的人才需要在 overrides 中配置
+
+default:
+  file_read: true
+  file_write: false
+  file_delete: false      # 默认禁止删除
+  file_list: true
+  cmd_exec: false         # 默认禁止命令执行（skill 脚本走 skill_exec_command 专用通道）
+  skill_use: true
+  skill_create: false     # 默认禁止创建 skills
+  skill_delete: false     # 默认禁止删除 skills
+
+# 执行限制（可按用户覆盖）
+limits:
+  max_tool_calls: 100      # 最大工具调用次数（skill 任务较复杂，需要更高限制）
+  max_iterations: 20       # 最大模型-工具循环轮次（统一模式）
+
+# Skill 专用 CLI 白名单。普通 exec_command 仍由 cmd_exec 控制；
+# 这里仅允许当前已准备 Skill 通过 skill_exec_command 执行白名单 CLI。
+skill_commands:
+  enabled: true
+  allowlist:
+    - lanke
+    - jq
+    - bash
+    - npx
+    - curl
+
+# Skill 专用文件写入白名单。只有这里列出的当前已准备 Skill
+# 才能使用 skill_write_file / skill_mkdir，且仍只能写当前用户 workspace。
+skill_file_write:
+  enabled: false
+  allowlist: []
+  # allowlist:
+  #   - report-generator
+  #   - data-exporter
+
+# 特殊权限用户覆盖
+# user_id: 需要覆盖的权限项（只配置需要改动的）
+overrides:
+  test999:
+    cmd_exec: true
+  # admin_001:
+  #   cmd_exec: true
+  #   skill_create: true
+  #   file_delete: true

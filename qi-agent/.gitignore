@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+env/
+ENV/
+*.egg-info/
+*.egg
+
+# 环境变量（敏感！）
+.env
+
+# 日志
+*.log
+logs/
+/tmp/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 测试输出
+test_output/
+evals/datasets/
+evals/results/
+.tmp_skill_stage/
+.superpowers/
+tmp_skill_build/
+*.out
+*.json
+AGENTS.md
+.ai
+.cursor
