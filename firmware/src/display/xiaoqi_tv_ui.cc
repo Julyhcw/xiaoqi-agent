@@ -142,11 +142,12 @@ void XiaoqiTvUi::FeedOutputPcm(const int16_t* samples, size_t count, int sample_
     }
 
     // Subsample up to 240 samples evenly to keep AudioOutputTask overhead < 0.05ms.
+    // Use static storage (AudioOutputTask is the sole caller) to avoid 960B stack pressure.
     constexpr size_t kMaxWindow = 240;
     size_t step = (count > kMaxWindow) ? (count / kMaxWindow) : 1;
     size_t n = 0;
     float sum_sq = 0.0f;
-    float buf[kMaxWindow];
+    static float buf[kMaxWindow];
 
     for (size_t i = 0; i < count && n < kMaxWindow; i += step) {
         float s = static_cast<float>(samples[i]) * (1.0f / 32768.0f);

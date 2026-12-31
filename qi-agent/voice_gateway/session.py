@@ -453,7 +453,35 @@ class VoiceSession:
         )
         voice_model = str(getattr(config, "VOICE_LLM_MODEL", "") or "").strip() or config.MODEL
 
+        direct_music_query = (
+            extract_music_request(user_text) if not should_close_after_turn else None
+        )
+        direct_music_track: Optional[MusicTrack] = None
+        direct_music_resolved = False
+        if direct_music_query:
+            direct_music_resolved = True
+            direct_music_track = await resolve_music_track(direct_music_query)
+            if direct_music_track is not None:
+                self.pending_music_track = direct_music_track
+                logger.info(
+                    f"[voice_session] 命中直接点歌直通: user_text={user_text!r} -> "
+                    f"query={direct_music_query!r} -> track={direct_music_track.display_name}"
+                )
+
         async def _agent_text_stream() -> AsyncIterator[str]:
+            if direct_music_resolved:
+                if direct_music_track is not None:
+                    note = "（试听版）" if direct_music_track.is_trial else ""
+                    intro = f"好，为你播放{direct_music_track.display_name}{note}。"
+                else:
+                    intro = f"抱歉，没找到可播放的「{direct_music_query}」，换首歌试试吧。"
+                if not abort_event.is_set():
+                    await self.send_emotion(
+                        "relaxed" if direct_music_track else "sad", force=True
+                    )
+                    yield intro
+                return
+
             emitted_any = False
             emotion_finalized = False
             emotion_buf = ""
@@ -546,10 +574,14 @@ class VoiceSession:
                     await pacer.put_opus_frame(pkt)
 
                 # 若本轮触发了音乐点播，播完报幕词后无缝推流音乐 PCM → Opus（支持随时按 BOOT/唤醒打断）
-                # 兜底保护：若用户明确点了歌/歌手但模型漏调了 play_music（例如受历史“嘴上答应”上下文干扰），自动补检索播放
                 track = self.pending_music_track
                 self.pending_music_track = None
-                if track is None and not abort_event.is_set() and not should_close_after_turn:
+                if (
+                    track is None
+                    and not direct_music_resolved
+                    and not abort_event.is_set()
+                    and not should_close_after_turn
+                ):
                     fallback_song = extract_music_request(user_text)
                     if fallback_song:
                         logger.warning(

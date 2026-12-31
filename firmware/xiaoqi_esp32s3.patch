@@ -134,7 +134,7 @@ index 634cf6f..899c7ae 100644
      // Any state change invalidates a pending deferred listening start;
      // the Listening case below re-arms it when needed.
 diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-index a3248a1..8573854 100644
+index a3248a1..881f247 100644
 --- a/main/audio/audio_service.cc
 +++ b/main/audio/audio_service.cc
 @@ -1,4 +1,5 @@
@@ -143,6 +143,15 @@ index a3248a1..8573854 100644
  #include <esp_log.h>
  #include <cstring>
  
+@@ -139,7 +140,7 @@ void AudioService::Start() {
+             audio_service->AudioOutputTask();
+             vTaskDelete(NULL);
+         },
+-        "audio_output", 2048 * 2, this, 4, &audio_output_task_handle_);
++        "audio_output", 2048 * 3, this, 4, &audio_output_task_handle_);
+ #else
+     /* Start the audio input task */
+     xTaskCreate(
 @@ -348,6 +349,7 @@ void AudioService::AudioOutputTask() {
              callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
          }

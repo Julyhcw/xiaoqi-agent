@@ -1049,7 +1049,7 @@ async def test_voice_tools_register_change_role_and_music_streaming(monkeypatch,
 
     class FakeASR:
         async def transcribe(self, pcm: bytes) -> str:
-            return "放一首轻音乐"
+            return "切换到温柔哄睡并帮我放雨声"
 
     async def fake_runner(**kwargs):
         vs_obj = kwargs["voice_session"]

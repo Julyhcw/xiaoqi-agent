@@ -42,7 +42,7 @@ def extract_music_request(user_text: str) -> Optional[str]:
     if not raw or len(raw) > 40:
         return None
     # 明确否定/提问（如“别放歌”“怎么播放音乐”“周杰伦的歌好听吗”）不拦截
-    if any(k in raw for k in ("不要", "别放", "别播", "别听", "别给我放", "不想听", "停止", "暂停", "关掉", "关闭", "取消", "怎么", "如何", "为什么", "有哪些", "是谁", "好听吗")):
+    if any(k in raw for k in ("不要", "别放", "别播", "别听", "别给我放", "不想听", "停止", "暂停", "关掉", "关闭", "取消", "怎么", "如何", "为什么", "有哪些", "是谁", "好听吗", "切换", "角色", "哄睡", "番茄钟", "倒计时", "频道", "时钟")):
         return None
     # 允许“能放一首河图的吗？”这类礼貌点歌，剔除末尾礼貌词后提取核心请求
     cleaned = re.sub(r"[，。！？,.!?~～]+", " ", raw).strip()
@@ -70,7 +70,9 @@ def extract_music_request(user_text: str) -> Optional[str]:
             return None
         q = (m.group("query") or "").strip()
         q = re.sub(r"^(?:一?首|个|点)", "", q).strip()
-        q = re.sub(r"(?:的歌|的音乐|的曲子|歌曲|音乐|的)$", "", q).strip()
+        q = re.sub(r"(?:的歌|的音乐|的曲子|的)$", "", q).strip()
+        if q.endswith("歌曲") and len(q) > 2:
+            q = q[:-2].strip()
         if q.lower() in _MUSIC_GENERIC_WORDS or "随机" in q or "随便" in q:
             return "random"
         if 1 <= len(q) <= 24:
