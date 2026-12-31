@@ -265,6 +265,7 @@ async def stream_music_pcm(
 ) -> AsyncIterator[bytes]:
     """通过 ffmpeg 将音乐 URL 或本地文件实时转码为 16kHz 单声道 16-bit PCM 流，支持随时中断。"""
     limit_s = int(max_seconds or getattr(config, "VOICE_MUSIC_MAX_SECONDS", 300))
+    volume = float(getattr(config, "VOICE_MUSIC_VOLUME", 0.45))
     cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -280,6 +281,8 @@ async def stream_music_pcm(
             "-t",
             str(limit_s),
             "-vn",
+            "-af",
+            f"volume={volume:.2f}",
             "-acodec",
             "pcm_s16le",
             "-ac",

@@ -49,6 +49,59 @@ def detect_news_category(user_text: str) -> Optional[str]:
         return "财经"
     return "综合"
 
+
+def detect_channel_command(user_text: str, *, current_channel: str = "pet") -> Optional[str]:
+    """识别明确的屏幕换台/频道切换指令（含重试抱怨如“怎么没有换频道”）。"""
+    raw = str(user_text or "").strip()
+    if not raw or len(raw) > 28:
+        return None
+    has_channel_word = any(
+        k in raw for k in ("频道", "换台", "切台", "下一个台", "下个台", "仪表盘", "表盘", "大眼睛", "萌宠", "时钟")
+    )
+    if not has_channel_word:
+        return None
+    # 排除纯问答/否定
+    if any(k in raw for k in ("不要", "别换", "别切", "取消", "有哪些", "怎么用", "什么意思", "几点", "天气怎么样")):
+        return None
+    # 明确目标频道优先
+    if any(k in raw for k in ("萌宠", "大眼睛", "宠物", "ch1", "CH1", "1号", "一频道", "一号")):
+        return "pet"
+    if any(k in raw for k in ("时钟", "仪表盘", "表盘", "时间界面", "ch2", "CH2", "2号", "二频道", "二号")):
+        return "clock"
+    if any(k in raw for k in ("番茄钟", "番茄", "倒计时", "专注", "ch3", "CH3", "3号", "三频道", "三号")):
+        return "pomodoro"
+    # 泛化换台指令（含“怎么没有换频道？”）
+    if any(k in raw for k in ("换", "切", "下一个", "下个", "翻")):
+        return resolve_screen_channel("next", current_channel=current_channel)
+    return None
+
+
+def detect_pomodoro_command(user_text: str) -> Optional[Tuple[str, int, str]]:
+    """识别明确的番茄钟/倒计时开启或停止指令，返回 ('start', minutes, label) 或 ('stop', 0, '')。"""
+    raw = str(user_text or "").strip()
+    if not raw or len(raw) > 32:
+        return None
+    if not any(k in raw for k in ("番茄钟", "番茄", "倒计时", "专注模式")):
+        return None
+    if any(k in raw for k in ("停止", "取消", "关闭", "关掉", "结束", "算了", "不用")):
+        return ("stop", 0, "")
+    if any(k in raw for k in ("怎么", "什么是", "什么意思", "有哪些")):
+        return None
+    if any(k in raw for k in ("开", "设", "定", "来", "启动", "开始")):
+        m = re.search(r"(\d+)\s*分钟", raw)
+        if m:
+            minutes = max(1, min(180, int(m.group(1))))
+        else:
+            cn_map = {"一": 1, "两": 2, "二": 2, "三": 3, "五": 5, "十": 10, "十五": 15, "二十": 20, "二十五": 25, "三十": 30, "四十五": 45, "六十": 60}
+            minutes = 25
+            for k, v in sorted(cn_map.items(), key=lambda x: -len(x[0])):
+                if f"{k}分钟" in raw:
+                    minutes = v
+                    break
+        label = "泡面" if "泡面" in raw else ("休息" if "休息" in raw else "专注")
+        return ("start", minutes, label)
+    return None
+
 _WMO_WEATHER_ZH: Dict[int, str] = {
     0: "晴",
     1: "大部晴朗",

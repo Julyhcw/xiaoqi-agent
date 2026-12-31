@@ -18,7 +18,13 @@ from voice_gateway.audio import AUDIO_FRAME_DURATION_MS, PRE_BUFFER_FRAMES, Opus
 from voice_gateway.emotion import detect_emotion, sanitize_emotion
 from voice_gateway.mcp_bridge import DeviceMCPBridge
 from voice_gateway.music import MusicTrack, extract_music_request, resolve_music_track, stream_music_pcm
-from tools.voice_assistant_tools import detect_news_category, get_news
+from tools.voice_assistant_tools import (
+    SCREEN_CHANNEL_LABELS,
+    detect_channel_command,
+    detect_news_category,
+    detect_pomodoro_command,
+    get_news,
+)
 from voice_gateway.speech import (
     BailianCosyVoiceTTS,
     BailianParaformerStreamASR,
@@ -487,7 +493,53 @@ class VoiceSession:
                 f"ok={direct_news_res.get('success')} titles={titles_log}"
             )
 
+        # 确定性频道切换与番茄钟直通（避免大模型漏调 switch_screen_channel / start_pomodoro）
+        direct_channel = (
+            detect_channel_command(user_text, current_channel=self.current_channel)
+            if (not direct_music_resolved and not direct_news_cat and not should_close_after_turn)
+            else None
+        )
+        direct_pomodoro = (
+            detect_pomodoro_command(user_text)
+            if (
+                not direct_music_resolved
+                and not direct_news_cat
+                and not direct_channel
+                and not should_close_after_turn
+            )
+            else None
+        )
+
         async def _agent_text_stream() -> AsyncIterator[str]:
+            if direct_channel is not None:
+                await self.set_screen_channel(direct_channel)
+                label = SCREEN_CHANNEL_LABELS.get(direct_channel, direct_channel)
+                logger.info(
+                    f"[voice_session] 命中频道切换直通: user_text={user_text!r} -> channel={direct_channel}"
+                )
+                if not abort_event.is_set():
+                    await self.send_emotion("winking", force=True)
+                    yield f"好的，已切到{label}频道。"
+                return
+
+            if direct_pomodoro is not None:
+                action, mins, label = direct_pomodoro
+                if action == "start":
+                    await self.start_pomodoro(minutes=mins, label=label)
+                    logger.info(
+                        f"[voice_session] 命中番茄钟开启直通: minutes={mins} label={label}"
+                    )
+                    if not abort_event.is_set():
+                        await self.send_emotion("confident", force=True)
+                        yield f"好的，已开启{mins}分钟{label}倒计时，到点提醒你。"
+                else:
+                    await self.stop_pomodoro()
+                    logger.info("[voice_session] 命中番茄钟停止直通")
+                    if not abort_event.is_set():
+                        await self.send_emotion("relaxed", force=True)
+                        yield "好的，已取消倒计时。"
+                return
+
             if direct_news_cat is not None:
                 items = [
                     str(it.get("title") or "").strip()
@@ -708,9 +760,9 @@ class VoiceSession:
                     )
                 self.last_activity_at = time.monotonic()
                 for pkt in self.codec.encode_pcm_chunk(pcm_chunk, flush=False):
-                    # 控制 pacer 队列水位约 2 秒以内，避免 ffmpeg 瞬间解码整首歌，确保打断秒停
-                    while pacer.queue_size >= 35 and not abort_event.is_set():
-                        await asyncio.sleep(0.05)
+                    # 收紧音乐缓冲至 ~0.7s（12 帧），让 BOOT 或唤醒打断响应更利落
+                    while pacer.queue_size >= 12 and not abort_event.is_set():
+                        await asyncio.sleep(0.04)
                     if abort_event.is_set():
                         break
                     await pacer.put_opus_frame(pkt)

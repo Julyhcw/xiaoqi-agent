@@ -913,6 +913,96 @@ async def test_news_category_detect_and_live_direct_readout(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_channel_and_pomodoro_direct_routing(monkeypatch):
+    """验证换频道/番茄钟语音指令直通下发 xiaoqi_ui，杜绝模型漏调工具。"""
+    from tools.voice_assistant_tools import detect_channel_command, detect_pomodoro_command
+    from voice_gateway.session import VoiceSession
+
+    assert detect_channel_command("切到时钟频道", current_channel="pet") == "clock"
+    assert detect_channel_command("切回萌宠大眼睛", current_channel="clock") == "pet"
+    assert detect_channel_command("换个频道", current_channel="pet") == "clock"
+    assert detect_channel_command("怎么没有换频道？", current_channel="clock") == "pomodoro"
+    assert detect_channel_command("别换频道", current_channel="pet") is None
+    assert detect_channel_command("今天几点", current_channel="pet") is None
+
+    assert detect_pomodoro_command("开启25分钟番茄钟") == ("start", 25, "专注")
+    assert detect_pomodoro_command("来个3分钟泡面倒计时") == ("start", 3, "泡面")
+    assert detect_pomodoro_command("取消倒计时") == ("stop", 0, "")
+    assert detect_pomodoro_command("什么是番茄钟") is None
+
+    class FakeWS:
+        def __init__(self):
+            self.sent_json = []
+
+        async def send_text(self, text: str):
+            self.sent_json.append(json.loads(text))
+
+        async def send_bytes(self, data: bytes):
+            pass
+
+        async def close(self, code: int = 1000, reason: str = ""):
+            pass
+
+    class FakeCodec:
+        def __init__(self, **_kw):
+            pass
+
+        def reset_encoder_buffer(self):
+            pass
+
+        def encode_pcm_chunk(self, pcm: bytes, flush: bool = False):
+            return []
+
+    spoken = []
+
+    class FakeTTS:
+        async def stream_synthesize(self, text_iter, *, on_pcm_chunk, on_sentence_start, abort_event, **_kw):
+            async for c in text_iter:
+                spoken.append(c)
+            return 0
+
+    class FakeASR:
+        def __init__(self, text: str):
+            self._text = text
+
+        async def transcribe(self, pcm: bytes) -> str:
+            return self._text
+
+    async def fail_runner(**_kw):
+        raise AssertionError("direct channel/pomodoro must bypass LLM")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr("voice_gateway.session.get_shared_vad_model", lambda _p: MagicMock())
+    monkeypatch.setattr("voice_gateway.session.OpusCodec", FakeCodec)
+
+    ws = FakeWS()
+    sess = VoiceSession(
+        ws,
+        device_id="dev-ch",
+        client_id="cid-c",
+        agent_turn_runner=fail_runner,
+        asr=FakeASR("切到时钟频道"),
+        tts=FakeTTS(),
+    )
+    await sess._handle_utterance(b"\x00\x00" * 3200)
+    assert sess.current_channel == "clock"
+    assert any(m.get("type") == "xiaoqi_ui" and m.get("cmd") == "channel" and m.get("channel") == "clock" for m in ws.sent_json)
+    assert "时钟" in "".join(spoken)
+
+    ws2 = FakeWS()
+    sess2 = VoiceSession(
+        ws2,
+        device_id="dev-ch",
+        client_id="cid-c",
+        agent_turn_runner=fail_runner,
+        asr=FakeASR("开启10分钟番茄钟"),
+        tts=FakeTTS(),
+    )
+    await sess2._handle_utterance(b"\x00\x00" * 3200)
+    assert any(m.get("type") == "xiaoqi_ui" and m.get("cmd") == "pomodoro_start" and m.get("minutes") == 10 for m in ws2.sent_json)
+
+
+@pytest.mark.anyio
 async def test_get_lunar_real_calculation():
     """验证农历与节气工具本地 0 延迟精准计算。"""
     from tools.voice_assistant_tools import get_lunar

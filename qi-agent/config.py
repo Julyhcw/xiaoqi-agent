@@ -604,6 +604,7 @@ VOICE_MUSIC_DIR = os.getenv("VOICE_MUSIC_DIR", str(BASE_DIR / "music")).strip()
 NETEASE_MUSIC_API_URL = os.getenv("NETEASE_MUSIC_API_URL", "http://netease-api:3000").strip().rstrip("/")
 NETEASE_MUSIC_COOKIE = os.getenv("NETEASE_MUSIC_COOKIE", "").strip()
 VOICE_MUSIC_MAX_SECONDS = max(30, int(os.getenv("VOICE_MUSIC_MAX_SECONDS", "300")))
+VOICE_MUSIC_VOLUME = max(0.1, min(1.5, float(os.getenv("VOICE_MUSIC_VOLUME", "0.45"))))
 
 
 # ============================================
