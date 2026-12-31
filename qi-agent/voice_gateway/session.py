@@ -15,6 +15,7 @@ import config
 from api.openai_compat_routes import VoiceStreamTextCleaner
 from core.logging_config import get_logger
 from voice_gateway.audio import AUDIO_FRAME_DURATION_MS, PRE_BUFFER_FRAMES, OpusCodec, OpusFramePacer
+from voice_gateway.emotion import detect_emotion, sanitize_emotion
 from voice_gateway.mcp_bridge import DeviceMCPBridge
 from voice_gateway.music import MusicTrack, stream_music_pcm
 from voice_gateway.speech import (
@@ -148,12 +149,16 @@ class VoiceSession:
         self._active_abort: Optional[asyncio.Event] = None
         self._active_turn_task: Optional[asyncio.Task] = None
 
-        # 动态角色人设与音乐播放队列（单会话内生效）
+        # 动态角色人设、屏幕频道与音乐播放队列（单会话内生效）
         self.active_role_name: str = ""
         self.active_role_prompt: str = ""
         self.tts_rate_override: Optional[float] = None
         self.tts_voice_override: Optional[str] = None
         self.pending_music_track: Optional[MusicTrack] = None
+        self.current_channel: str = "pet"
+        self._current_emotion: str = ""
+        self._role_emotion_emitted: bool = False
+        self._dashboard_task: Optional[asyncio.Task] = None
 
     def set_role(
         self,
@@ -194,6 +199,139 @@ class VoiceSession:
             if self.closed:
                 return
             await self.ws.send_bytes(data)
+
+    async def send_emotion(self, emotion: str, *, force: bool = True) -> str:
+        safe = sanitize_emotion(emotion)
+        if not force and safe == self._current_emotion:
+            return safe
+        self._current_emotion = safe
+        await self.send_json(
+            {"type": "llm", "emotion": safe, "session_id": self.session_id}
+        )
+        return safe
+
+    async def send_ui(self, payload: dict[str, Any]) -> None:
+        if self.closed:
+            return
+        msg = dict(payload)
+        msg["type"] = "xiaoqi_ui"
+        msg["session_id"] = self.session_id
+        await self.send_json(msg)
+
+    async def set_screen_channel(self, channel: str) -> str:
+        from tools.voice_assistant_tools import resolve_screen_channel
+
+        resolved = resolve_screen_channel(channel, current_channel=self.current_channel)
+        if resolved is None:
+            resolved = "pet"
+        self.current_channel = resolved
+        await self.send_ui({"cmd": "channel", "channel": resolved})
+        logger.info(
+            f"[voice_session] 屏幕切换频道 device={self.device_id} channel={resolved}"
+        )
+        return resolved
+
+    async def start_pomodoro(self, minutes: int = 25, label: str = "专注") -> dict[str, Any]:
+        try:
+            mins = int(minutes if minutes is not None else 25)
+        except (TypeError, ValueError):
+            mins = 25
+        mins = max(1, min(180, mins))
+        clean_label = str(label or "专注").strip() or "专注"
+        self.current_channel = "pomodoro"
+        payload = {
+            "cmd": "pomodoro_start",
+            "minutes": mins,
+            "seconds": mins * 60,
+            "label": clean_label,
+        }
+        await self.send_ui(payload)
+        logger.info(
+            f"[voice_session] 启动番茄钟 device={self.device_id} minutes={mins} label={clean_label}"
+        )
+        return payload
+
+    async def stop_pomodoro(self) -> None:
+        await self.send_ui({"cmd": "pomodoro_stop"})
+        logger.info(f"[voice_session] 停止番茄钟 device={self.device_id}")
+
+    async def push_dashboard(
+        self,
+        weather_data: Optional[dict[str, Any]] = None,
+        lunar_data: Optional[dict[str, Any]] = None,
+    ) -> Optional[dict[str, Any]]:
+        if self.closed:
+            return None
+        from tools.voice_assistant_tools import get_lunar, get_weather
+
+        if lunar_data is None:
+            try:
+                lunar_data = await get_lunar("")
+            except Exception as exc:
+                logger.warning(f"[voice_session] 获取农历失败: {exc}")
+                lunar_data = {}
+
+        if weather_data is None:
+            try:
+                weather_data = await get_weather("", days=1, client_ip=self.client_ip)
+            except Exception as exc:
+                logger.warning(f"[voice_session] 获取天气失败: {exc}")
+                weather_data = {}
+
+        w_ok = isinstance(weather_data, dict) and bool(weather_data.get("success"))
+        cur = (weather_data.get("current") or {}) if w_ok else {}
+        forecast = (weather_data.get("forecast") or []) if w_ok else []
+        day0 = forecast[0] if forecast and isinstance(forecast[0], dict) else {}
+
+        l_ok = isinstance(lunar_data, dict) and bool(lunar_data.get("success"))
+
+        def _opt_float(val: Any) -> Optional[float]:
+            if val is None:
+                return None
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                return None
+
+        def _opt_int(val: Any, default: int = -1) -> int:
+            if val is None:
+                return default
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                return default
+
+        # 若天气不可用（如私网 IP/离线），仍推送农历信息并用 weather_code=-1 标识无天气数据
+        payload: dict[str, Any] = {
+            "cmd": "dashboard",
+            "city": str(weather_data.get("city") or "") if w_ok else "",
+            "weather": str(cur.get("weather") or "") if w_ok else "",
+            "weather_code": _opt_int(cur.get("weather_code"), -1) if w_ok else -1,
+            "temp_c": _opt_float(cur.get("temp_c")) if w_ok else None,
+            "temp_min_c": _opt_float(day0.get("temp_min_c")) if w_ok else None,
+            "temp_max_c": _opt_float(day0.get("temp_max_c")) if w_ok else None,
+            "lunar": str(lunar_data.get("lunar_month_day") or "") if l_ok else "",
+            "solar_term": str(lunar_data.get("current_solar_term") or "") if l_ok else "",
+            "weekday": str(lunar_data.get("weekday") or "") if l_ok else "",
+        }
+        await self.send_ui(payload)
+        logger.info(
+            f"[voice_session] 推送仪表盘 device={self.device_id} city={payload['city'] or '-'} "
+            f"code={payload['weather_code']} lunar={payload['lunar'] or '-'}"
+        )
+        return payload
+
+    async def _push_initial_dashboard(self) -> None:
+        # 稍微让出调度时间，确保 hello 与 MCP initialize/tools/list 握手包先到达设备
+        try:
+            await asyncio.sleep(0.05)
+            if self.closed:
+                return
+            await self.push_dashboard()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(f"[voice_session] 初始化仪表盘推送异常: {exc}")
 
     async def _cancel_asr_stream(self) -> None:
         stream = self._asr_stream
@@ -283,16 +421,20 @@ class VoiceSession:
             return
 
         self.last_activity_at = time.monotonic()
+        self._role_emotion_emitted = False
         should_close_after_turn = bool(
             getattr(config, "VOICE_GOODBYE_ENABLED", True) and is_goodbye_utterance(user_text)
         )
-        # 1. 将识别出的用户文本推送到 ESP32 屏幕显示
+        # 1. 将识别出的用户文本推送到 ESP32 屏幕显示，并发送前置动态表情
         await self.send_json(
             {"type": "stt", "text": user_text, "session_id": self.session_id}
         )
-        await self.send_json(
-            {"type": "llm", "emotion": "happy", "session_id": self.session_id}
+        pre_emotion = (
+            "sleepy"
+            if should_close_after_turn
+            else detect_emotion(user_text, "", role_name=self.active_role_name)
         )
+        await self.send_emotion(pre_emotion, force=True)
 
         # 2. 准备流式播报：仅在首段字幕/音频到达时才发送 tts: start，避免联网搜索期间屏幕误显「说话中」
         self.is_speaking = True
@@ -313,6 +455,26 @@ class VoiceSession:
 
         async def _agent_text_stream() -> AsyncIterator[str]:
             emitted_any = False
+            emotion_finalized = False
+            emotion_buf = ""
+
+            async def _maybe_update_emotion(*, force_final: bool = False) -> None:
+                nonlocal emotion_finalized
+                if emotion_finalized or self._role_emotion_emitted or not emotion_buf:
+                    return
+                if not force_final and len(emotion_buf) < 12 and not any(
+                    p in emotion_buf for p in ("。", "！", "？", "!", "?", "，", ",")
+                ):
+                    return
+                emotion_finalized = True
+                if should_close_after_turn:
+                    return
+                final_em = detect_emotion(
+                    user_text, emotion_buf, role_name=self.active_role_name
+                )
+                if final_em != self._current_emotion:
+                    await self.send_emotion(final_em, force=True)
+
             async for event in self._agent_turn_runner(
                 user_id=self.user_id,
                 session_id=self.agent_session_id,
@@ -331,20 +493,34 @@ class VoiceSession:
                     cleaned = cleaner.feed(str(event.get("chunk") or ""))
                     if cleaned:
                         emitted_any = True
+                        if not emotion_finalized and len(emotion_buf) < 120:
+                            emotion_buf += cleaned
+                        await _maybe_update_emotion(force_final=False)
                         yield cleaned
                 elif etype == "done":
                     if not emitted_any and event.get("response"):
                         fallback = cleaner.feed(str(event.get("response")))
                         if fallback:
                             emitted_any = True
+                            emotion_buf += fallback
+                            await _maybe_update_emotion(force_final=True)
                             yield fallback
+                    else:
+                        await _maybe_update_emotion(force_final=True)
                 elif etype == "error":
                     logger.error(f"[voice_session] Agent 执行异常: {event.get('error')}")
+                    if not self._role_emotion_emitted and self._current_emotion != "sad":
+                        await self.send_emotion("sad", force=True)
                     yield "抱歉，刚刚出了点小问题，请再说一遍。"
                     return
             tail = cleaner.flush()
             if tail and not abort_event.is_set():
+                if not emotion_finalized and len(emotion_buf) < 120:
+                    emotion_buf += tail
+                await _maybe_update_emotion(force_final=True)
                 yield tail
+            elif not abort_event.is_set():
+                await _maybe_update_emotion(force_final=True)
 
         async def _on_pcm_chunk(pcm_chunk: bytes) -> None:
             for pkt in self.codec.encode_pcm_chunk(pcm_chunk, flush=False):
@@ -422,10 +598,22 @@ class VoiceSession:
             sample_rate=self.out_sample_rate,
             abort_event=abort_event,
         )
+        music_started = False
         try:
             async for pcm_chunk in gen:
                 if abort_event.is_set():
                     break
+                if not music_started:
+                    music_started = True
+                    await self.send_ui(
+                        {
+                            "cmd": "music_start",
+                            "title": track.title,
+                            "artist": track.artist,
+                            "display": track.display_name,
+                            "is_trial": bool(track.is_trial),
+                        }
+                    )
                 self.last_activity_at = time.monotonic()
                 for pkt in self.codec.encode_pcm_chunk(pcm_chunk, flush=False):
                     # 控制 pacer 队列水位约 2 秒以内，避免 ffmpeg 瞬间解码整首歌，确保打断秒停
@@ -446,6 +634,9 @@ class VoiceSession:
         finally:
             with contextlib.suppress(Exception):
                 await gen.aclose()
+            if music_started and not self.closed:
+                with contextlib.suppress(Exception):
+                    await self.send_ui({"cmd": "music_stop"})
 
     async def _is_aborted(self, abort_event: asyncio.Event) -> bool:
         return self.closed or abort_event.is_set()
@@ -484,6 +675,9 @@ class VoiceSession:
             )
             if self.features.get("mcp"):
                 asyncio.create_task(self.mcp_bridge.initialize_and_discover())
+            if self._dashboard_task is not None and not self._dashboard_task.done():
+                self._dashboard_task.cancel()
+            self._dashboard_task = asyncio.create_task(self._push_initial_dashboard())
 
         elif mtype == "listen":
             state = msg.get("state")
@@ -596,6 +790,11 @@ class VoiceSession:
             watchdog.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await watchdog
+            if self._dashboard_task is not None and not self._dashboard_task.done():
+                self._dashboard_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await self._dashboard_task
+            self._dashboard_task = None
             await self.abort_active_turn("disconnect")
             self.mcp_bridge.cancel_all()
             logger.info(f"[voice_session] 设备断开并已释放资源 device={self.device_id}")

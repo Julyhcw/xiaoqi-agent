@@ -795,6 +795,7 @@ async def test_get_weather_auto_ip_geolocation_and_fallback(monkeypatch):
     assert res["auto_located_by_ip"] is True
     assert res["city"] == "深圳"
     assert res["current"]["weather"] == "多云"
+    assert res["current"]["weather_code"] == 2
     assert res["current"]["temp_c"] == 26.5
     assert len(res["forecast"]) == 2
     assert res["forecast"][1]["weather"] == "小雨"
@@ -967,10 +968,20 @@ async def test_voice_tools_register_change_role_and_music_streaming(monkeypatch,
         assert kwargs["client_ip"] == "114.114.114.114"
         reg = ToolRegistry()
         names = register_voice_assistant_tools(reg, client_ip=kwargs["client_ip"], voice_session=vs_obj)
-        assert set(names) == {"get_weather", "get_lunar", "get_news", "change_role", "play_music"}
+        assert set(names) == {
+            "get_weather",
+            "get_lunar",
+            "get_news",
+            "change_role",
+            "play_music",
+            "switch_screen_channel",
+            "start_pomodoro",
+            "stop_pomodoro",
+        }
         # 调用 change_role 切温柔哄睡
         role_res = await reg.get("change_role").func(role="温柔哄睡")
         assert role_res["success"] is True
+        assert role_res["emotion"] == "sleepy"
         assert vs_obj.tts_rate_override == 0.88
         # 调用 play_music 入队本地曲目
         music_res = await reg.get("play_music").func(song_name="雨声")
@@ -1011,3 +1022,363 @@ async def test_voice_tools_register_change_role_and_music_streaming(monkeypatch,
     # 下一轮播报自动应用切换后的 0.88 语速
     await session._handle_utterance(b"\x00\x00" * 3200)
     assert seen_tts_rates[-1] == 0.88
+    assert any(
+        m.get("type") == "xiaoqi_ui" and m.get("cmd") == "music_start" and m.get("title") == "轻音乐雨声"
+        for m in ws.sent_json
+    )
+    assert any(m.get("type") == "xiaoqi_ui" and m.get("cmd") == "music_stop" for m in ws.sent_json)
+    assert any(m.get("type") == "llm" and m.get("emotion") == "sleepy" for m in ws.sent_json)
+
+
+def test_detect_emotion_covers_all_19_emotions_and_roles():
+    """验证动态表情引擎覆盖全部 19 个合法表情与 5 个预设角色映射。"""
+    from voice_gateway.emotion import (
+        ALLOWED_EMOTIONS_SET,
+        detect_emotion,
+        emotion_for_role,
+        sanitize_emotion,
+    )
+
+    assert len(ALLOWED_EMOTIONS_SET) == 19
+    assert sanitize_emotion("INVALID_MOOD") == "neutral"
+    assert sanitize_emotion("COOL") == "cool"
+
+    cases = [
+        ("给我讲个笑话", "", "", "funny"),
+        ("太好笑了哈哈哈哈", "", "", "laughing"),
+        ("今天天气怎么样？", "", "", "thinking"),
+        ("晚安好梦", "", "", "sleepy"),
+        ("再见拜拜", "", "", "sleepy"),
+        ("你真可爱，喜欢你", "", "", "loving"),
+        ("哎呀我都不好意思害羞了", "", "", "embarrassed"),
+        ("我今天好难过", "", "", "sad"),
+        ("气死我了，好烦啊", "", "", "angry"),
+        ("呜呜呜我想哭了", "", "", "crying"),
+        ("哇，居然真的吗？", "", "", "surprised"),
+        ("天哪，这也太离谱了吧", "", "", "shocked"),
+        ("猜猜我藏了个小秘密嘿嘿", "", "", "winking"),
+        ("这个设计太酷了", "", "", "cool"),
+        ("放一首轻音乐放松一下", "", "", "relaxed"),
+        ("晚上想吃火锅和奶茶", "", "", "delicious"),
+        ("没问题，放心交给我", "", "", "confident"),
+        ("我完全听不懂这是啥意思", "", "", "confused"),
+        ("你好呀", "", "", "happy"),
+        ("嗯嗯", "好的。", "", "neutral"),
+    ]
+    seen = set()
+    for user_text, assistant_text, role, expected in cases:
+        got = detect_emotion(user_text, assistant_text, role_name=role)
+        assert got in ALLOWED_EMOTIONS_SET
+        assert got == expected, f"detect_emotion({user_text!r}, {assistant_text!r}, {role!r}) => {got}, want {expected}"
+        seen.add(got)
+    assert seen == ALLOWED_EMOTIONS_SET
+
+    # 助手回复优先覆盖前置提问情绪
+    assert detect_emotion("今天天气怎么样？", "抱歉，查询深圳天气超时了。") == "sad"
+    assert detect_emotion("给我讲个笑话", "哈哈，有个程序员去相亲！") == "laughing"
+
+    assert emotion_for_role("温柔哄睡陪伴") == "sleepy"
+    assert emotion_for_role("幽默段子手") == "funny"
+    assert emotion_for_role("硬核工程师") == "cool"
+    assert emotion_for_role("英语口语老师") == "confident"
+    assert emotion_for_role("默认小柒") == "happy"
+
+
+@pytest.mark.anyio
+async def test_ui_tools_channel_pomodoro_and_weather_dashboard(monkeypatch):
+    """验证频道切换别名/循环换台、番茄钟启停、天气工具自动刷新仪表盘及协议字段。"""
+    import tools.voice_assistant_tools as vt
+    from voice_gateway.session import VoiceSession
+
+    class FakeWS:
+        def __init__(self):
+            self.sent_json = []
+
+        async def send_text(self, text: str):
+            self.sent_json.append(json.loads(text))
+
+        async def send_bytes(self, data: bytes):
+            pass
+
+    class FakeCodec:
+        def __init__(self, **_kwargs):
+            pass
+
+        def reset_encoder_buffer(self):
+            pass
+
+        def encode_pcm_chunk(self, pcm: bytes, flush: bool = False):
+            return []
+
+    monkeypatch.setattr("voice_gateway.session.get_shared_vad_model", lambda _p: MagicMock())
+    monkeypatch.setattr("voice_gateway.session.OpusCodec", FakeCodec)
+
+    async def dummy_runner(**_kw):
+        if False:
+            yield {}
+
+    ws = FakeWS()
+    session = VoiceSession(
+        ws,
+        device_id="dev-ui",
+        client_id="cid-ui",
+        client_ip="114.114.114.114",
+        agent_turn_runner=dummy_runner,
+    )
+    reg = ToolRegistry()
+    vt.register_voice_assistant_tools(reg, client_ip=session.client_ip, voice_session=session)
+
+    # 1) 频道切换（别名 + 循环 next: pet -> clock -> pomodoro -> pet）
+    r1 = await reg.get("switch_screen_channel").func(channel="仪表盘")
+    assert r1["success"] is True and r1["channel"] == "clock"
+    r2 = await reg.get("switch_screen_channel").func(channel="换台")
+    assert r2["success"] is True and r2["channel"] == "pomodoro"
+    r3 = await reg.get("switch_screen_channel").func(channel="next")
+    assert r3["success"] is True and r3["channel"] == "pet"
+    r4 = await reg.get("switch_screen_channel").func(channel="萌宠")
+    assert r4["success"] is True and r4["channel"] == "pet"
+    r_bad = await reg.get("switch_screen_channel").func(channel="未知火星台")
+    assert r_bad["success"] is False
+
+    channel_msgs = [m for m in ws.sent_json if m.get("type") == "xiaoqi_ui" and m.get("cmd") == "channel"]
+    assert [m["channel"] for m in channel_msgs] == ["clock", "pomodoro", "pet", "pet"]
+    assert all(m["session_id"] == session.session_id for m in channel_msgs)
+
+    # 2) 番茄钟启停 + 范围裁剪
+    p_start = await reg.get("start_pomodoro").func(minutes=30, label="读书")
+    assert p_start["success"] is True and p_start["minutes"] == 30 and p_start["seconds"] == 1800
+    p_clamped = await reg.get("start_pomodoro").func(minutes=999, label="超长")
+    assert p_clamped["minutes"] == 180 and p_clamped["seconds"] == 10800
+    p_stop = await reg.get("stop_pomodoro").func()
+    assert p_stop["success"] is True
+
+    p_msgs = [m for m in ws.sent_json if m.get("type") == "xiaoqi_ui" and str(m.get("cmd")).startswith("pomodoro_")]
+    assert p_msgs[0] == {
+        "type": "xiaoqi_ui",
+        "cmd": "pomodoro_start",
+        "minutes": 30,
+        "seconds": 1800,
+        "label": "读书",
+        "session_id": session.session_id,
+    }
+    assert p_msgs[2] == {
+        "type": "xiaoqi_ui",
+        "cmd": "pomodoro_stop",
+        "session_id": session.session_id,
+    }
+
+    # 3) get_weather 成功后自动推送 dashboard（含 weather_code 与农历）
+    async def fake_weather(location="", days=3, *, client_ip=""):
+        return {
+            "success": True,
+            "city": "深圳",
+            "current": {"weather": "晴", "weather_code": 0, "temp_c": 24.5},
+            "forecast": [{"temp_min_c": 19.0, "temp_max_c": 27.0}],
+        }
+
+    async def fake_lunar(date=""):
+        return {
+            "success": True,
+            "lunar_month_day": "冬月廿三",
+            "current_solar_term": "小寒",
+            "weekday": "星期四",
+        }
+
+    monkeypatch.setattr(vt, "get_weather", fake_weather)
+    monkeypatch.setattr(vt, "get_lunar", fake_lunar)
+    ws.sent_json.clear()
+    w_res = await reg.get("get_weather").func(location="深圳", days=1)
+    assert w_res["success"] is True
+    assert w_res["current"]["weather_code"] == 0
+    dash = [m for m in ws.sent_json if m.get("type") == "xiaoqi_ui" and m.get("cmd") == "dashboard"]
+    assert len(dash) == 1
+    assert dash[0] == {
+        "type": "xiaoqi_ui",
+        "cmd": "dashboard",
+        "city": "深圳",
+        "weather": "晴",
+        "weather_code": 0,
+        "temp_c": 24.5,
+        "temp_min_c": 19.0,
+        "temp_max_c": 27.0,
+        "lunar": "冬月廿三",
+        "solar_term": "小寒",
+        "weekday": "星期四",
+        "session_id": session.session_id,
+    }
+
+
+@pytest.mark.anyio
+async def test_music_overlay_events_normal_and_abort(monkeypatch):
+    """验证音乐推流正常结束与中途 abort 时都会成对发送 music_start / music_stop。"""
+    from voice_gateway.music import MusicTrack
+    from voice_gateway.session import VoiceSession
+
+    class FakeWS:
+        def __init__(self):
+            self.sent_json = []
+
+        async def send_text(self, text: str):
+            self.sent_json.append(json.loads(text))
+
+        async def send_bytes(self, data: bytes):
+            pass
+
+    class FakeCodec:
+        def __init__(self, **_kwargs):
+            pass
+
+        def reset_encoder_buffer(self):
+            pass
+
+        def encode_pcm_chunk(self, pcm: bytes, flush: bool = False):
+            return [b"op"] if pcm else []
+
+    monkeypatch.setattr("voice_gateway.session.get_shared_vad_model", lambda _p: MagicMock())
+    monkeypatch.setattr("voice_gateway.session.OpusCodec", FakeCodec)
+
+    track = MusicTrack(title="稻香", artist="周杰伦", source="http://example/dx.mp3", is_trial=True)
+
+    async def dummy_runner(**_kw):
+        if False:
+            yield {}
+
+    # 1) 正常播完
+    async def normal_stream(t, *, sample_rate=16000, abort_event=None, **_kw):
+        yield b"\x00\x01" * 100
+        yield b"\x00\x02" * 100
+
+    monkeypatch.setattr("voice_gateway.session.stream_music_pcm", normal_stream)
+    ws1 = FakeWS()
+    s1 = VoiceSession(ws1, device_id="d1", client_id="c1", agent_turn_runner=dummy_runner)
+    abort1 = asyncio.Event()
+    pacer1 = OpusFramePacer(
+        send_bytes=s1.send_bytes, send_json=s1.send_json, session_id=s1.session_id, abort_event=abort1
+    )
+    pacer1.start()
+    await s1._stream_music_into_pacer(track, pacer1, abort1)
+    await pacer1.finish()
+
+    ui1 = [m for m in ws1.sent_json if m.get("type") == "xiaoqi_ui"]
+    assert [m["cmd"] for m in ui1] == ["music_start", "music_stop"]
+    assert ui1[0] == {
+        "type": "xiaoqi_ui",
+        "cmd": "music_start",
+        "title": "稻香",
+        "artist": "周杰伦",
+        "display": "周杰伦的《稻香》",
+        "is_trial": True,
+        "session_id": s1.session_id,
+    }
+    assert ui1[1] == {"type": "xiaoqi_ui", "cmd": "music_stop", "session_id": s1.session_id}
+
+    # 2) 中途 abort 打断，仍需发送 music_stop
+    abort2 = asyncio.Event()
+
+    async def abort_stream(t, *, sample_rate=16000, abort_event=None, **_kw):
+        yield b"\x00\x01" * 100
+        abort_event.set()
+        yield b"\x00\x02" * 100
+
+    monkeypatch.setattr("voice_gateway.session.stream_music_pcm", abort_stream)
+    ws2 = FakeWS()
+    s2 = VoiceSession(ws2, device_id="d2", client_id="c2", agent_turn_runner=dummy_runner)
+    pacer2 = OpusFramePacer(
+        send_bytes=s2.send_bytes, send_json=s2.send_json, session_id=s2.session_id, abort_event=abort2
+    )
+    pacer2.start()
+    await s2._stream_music_into_pacer(track, pacer2, abort2)
+    await pacer2.cancel()
+
+    ui2 = [m for m in ws2.sent_json if m.get("type") == "xiaoqi_ui"]
+    assert [m["cmd"] for m in ui2] == ["music_start", "music_stop"]
+
+
+@pytest.mark.anyio
+async def test_hello_pushes_initial_dashboard_and_dynamic_emotion_update(monkeypatch):
+    """验证 hello 后台推送 dashboard（含天气失败仍推农历）与前置/最终动态表情升级。"""
+    import tools.voice_assistant_tools as vt
+    from voice_gateway.session import VoiceSession
+
+    class FakeWS:
+        def __init__(self):
+            self.sent_json = []
+
+        async def send_text(self, text: str):
+            self.sent_json.append(json.loads(text))
+
+        async def send_bytes(self, data: bytes):
+            pass
+
+    class FakeCodec:
+        def __init__(self, **_kwargs):
+            pass
+
+        def reset_encoder_buffer(self):
+            pass
+
+        def encode_pcm_chunk(self, pcm: bytes, flush: bool = False):
+            return [b"op"] if pcm else []
+
+    class FakeASR:
+        async def transcribe(self, pcm: bytes) -> str:
+            return "今天天气怎么样？"
+
+    class FakeTTS:
+        async def stream_synthesize(self, text_iter, *, on_pcm_chunk, on_sentence_start, abort_event):
+            text = "".join([c async for c in text_iter])
+            await on_sentence_start(text)
+            await on_pcm_chunk(b"\x00\x00" * 160)
+            return 320
+
+    async def fake_runner(**_kw):
+        yield {"type": "content", "chunk": "抱歉，查询深圳天气超时了，"}
+        yield {"type": "content", "chunk": "请稍后再试。"}
+        yield {"type": "done", "response": "抱歉，查询深圳天气超时了，请稍后再试。"}
+
+    monkeypatch.setattr("voice_gateway.session.get_shared_vad_model", lambda _p: MagicMock())
+    monkeypatch.setattr("voice_gateway.session.OpusCodec", FakeCodec)
+
+    # 天气失败但农历成功 -> 仍推送 dashboard
+    async def fail_weather(location="", days=1, *, client_ip=""):
+        return {"success": False, "error": "private ip"}
+
+    async def ok_lunar(date=""):
+        return {
+            "success": True,
+            "lunar_month_day": "冬月廿三",
+            "current_solar_term": "",
+            "weekday": "星期四",
+        }
+
+    monkeypatch.setattr(vt, "get_weather", fail_weather)
+    monkeypatch.setattr(vt, "get_lunar", ok_lunar)
+
+    ws = FakeWS()
+    session = VoiceSession(
+        ws,
+        device_id="dev-dash",
+        client_id="cid-dash",
+        client_ip="192.168.1.5",
+        agent_turn_runner=fake_runner,
+        asr=FakeASR(),
+        tts=FakeTTS(),
+    )
+    await session._handle_text_message(
+        json.dumps({"type": "hello", "version": 1, "features": {"mcp": False}})
+    )
+    assert session._dashboard_task is not None
+    await session._dashboard_task
+
+    dash_msgs = [m for m in ws.sent_json if m.get("type") == "xiaoqi_ui" and m.get("cmd") == "dashboard"]
+    assert len(dash_msgs) == 1
+    assert dash_msgs[0]["lunar"] == "冬月廿三"
+    assert dash_msgs[0]["weekday"] == "星期四"
+    assert dash_msgs[0]["weather_code"] == -1
+    assert dash_msgs[0]["city"] == ""
+
+    # 对话先发 thinking，收到「抱歉/超时」后升级为 sad
+    ws.sent_json.clear()
+    await session._handle_utterance(b"\x00\x00" * 1600)
+    emotions = [m["emotion"] for m in ws.sent_json if m.get("type") == "llm"]
+    assert emotions == ["thinking", "sad"]

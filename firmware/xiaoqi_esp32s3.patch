@@ -1,3 +1,156 @@
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index 2e46a3d..f867caf 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -17,6 +17,7 @@ set(SOURCES "audio/audio_codec.cc"
+             "display/display.cc"
+             "display/text_glyph.cc"
+             "display/lcd_display.cc"
++            "display/xiaoqi_tv_ui.cc"
+             "display/oled_display.cc"
+             "display/lvgl_display/lvgl_display.cc"
+             "display/emote_display.cc"
+diff --git a/main/application.cc b/main/application.cc
+index 634cf6f..899c7ae 100644
+--- a/main/application.cc
++++ b/main/application.cc
+@@ -5,6 +5,7 @@
+ #include "board.h"
+ #include "cjson_utils.h"
+ #include "display.h"
++#include "display/xiaoqi_tv_ui.h"
+ #include "mcp_server.h"
+ #include "mqtt_protocol.h"
+ #include "settings.h"
+@@ -103,6 +104,10 @@ void Application::Initialize() {
+     // Setup the display
+     auto display = board.GetDisplay();
+     display->SetupUI();
++    XiaoqiTvUi::Instance().SetDeviceState(static_cast<int>(kDeviceStateStarting));
++    XiaoqiTvUi::Instance().SetOnPomodoroComplete([this]() {
++        Schedule([this]() { audio_service_.PlaySound(Lang::Sounds::OGG_SUCCESS); });
++    });
+     // Print board name/version info
+     display->SetChatMessage("system", SystemInfo::GetUserAgent().c_str());
+ 
+@@ -341,6 +346,7 @@ void Application::Run() {
+ 
+ void Application::HandleNetworkConnectedEvent() {
+     ESP_LOGI(TAG, "Network connected");
++    XiaoqiTvUi::Instance().SetNetworkConnected(true);
+     auto state = GetDeviceState();
+ 
+     if (state == kDeviceStateStarting || state == kDeviceStateWifiConfiguring) {
+@@ -367,6 +373,7 @@ void Application::HandleNetworkConnectedEvent() {
+ }
+ 
+ void Application::HandleNetworkDisconnectedEvent() {
++    XiaoqiTvUi::Instance().SetNetworkConnected(false);
+     // Close current conversation when network disconnected
+     auto state = GetDeviceState();
+     if (state == kDeviceStateNotifying) {
+@@ -796,6 +803,75 @@ void Application::InitializeProtocol() {
+                     display->SetEmotion(emotion_str.c_str());
+                 });
+             }
++        } else if (strcmp(type->valuestring, "xiaoqi_ui") == 0) {
++            auto cmd = cJSON_GetObjectItem(root, "cmd");
++            if (!cJSON_IsString(cmd)) {
++                ESP_LOGW(TAG, "xiaoqi_ui message missing cmd");
++                return;
++            }
++            const char* cmd_str = cmd->valuestring;
++            if (strcmp(cmd_str, "channel") == 0) {
++                auto ch = cJSON_GetObjectItem(root, "channel");
++                if (cJSON_IsString(ch)) {
++                    if (strcmp(ch->valuestring, "pet") == 0) {
++                        XiaoqiTvUi::Instance().SetChannel(XiaoqiChannel::kPet);
++                    } else if (strcmp(ch->valuestring, "clock") == 0) {
++                        XiaoqiTvUi::Instance().SetChannel(XiaoqiChannel::kClock);
++                    } else if (strcmp(ch->valuestring, "pomodoro") == 0) {
++                        XiaoqiTvUi::Instance().SetChannel(XiaoqiChannel::kPomodoro);
++                    } else {
++                        ESP_LOGW(TAG, "Unknown xiaoqi_ui channel: %s", ch->valuestring);
++                    }
++                }
++            } else if (strcmp(cmd_str, "dashboard") == 0) {
++                XiaoqiDashboardData data;
++                auto get_str = [&](const char* key) -> std::string {
++                    auto item = cJSON_GetObjectItem(root, key);
++                    return cJSON_IsString(item) ? item->valuestring : "";
++                };
++                auto get_num = [&](const char* key, double fallback) -> double {
++                    auto item = cJSON_GetObjectItem(root, key);
++                    return cJSON_IsNumber(item) ? item->valuedouble : fallback;
++                };
++                data.city = get_str("city");
++                data.weather = get_str("weather");
++                data.weather_code = static_cast<int>(get_num("weather_code", -1));
++                data.temp_c = static_cast<float>(get_num("temp_c", 0.0));
++                data.temp_min_c = static_cast<float>(get_num("temp_min_c", 0.0));
++                data.temp_max_c = static_cast<float>(get_num("temp_max_c", 0.0));
++                data.lunar = get_str("lunar");
++                data.solar_term = get_str("solar_term");
++                data.weekday = get_str("weekday");
++                XiaoqiTvUi::Instance().SetDashboard(data);
++            } else if (strcmp(cmd_str, "pomodoro_start") == 0) {
++                auto min_item = cJSON_GetObjectItem(root, "minutes");
++                auto sec_item = cJSON_GetObjectItem(root, "seconds");
++                auto lbl_item = cJSON_GetObjectItem(root, "label");
++                int total_sec = 25 * 60;
++                if (cJSON_IsNumber(sec_item) && sec_item->valueint > 0) {
++                    total_sec = sec_item->valueint;
++                } else if (cJSON_IsNumber(min_item) && min_item->valueint > 0) {
++                    total_sec = min_item->valueint * 60;
++                }
++                std::string label = cJSON_IsString(lbl_item) ? lbl_item->valuestring : "专注";
++                XiaoqiTvUi::Instance().StartPomodoro(0, total_sec, label);
++            } else if (strcmp(cmd_str, "pomodoro_stop") == 0) {
++                XiaoqiTvUi::Instance().StopPomodoro();
++            } else if (strcmp(cmd_str, "music_start") == 0) {
++                auto title_item = cJSON_GetObjectItem(root, "title");
++                auto artist_item = cJSON_GetObjectItem(root, "artist");
++                auto disp_item = cJSON_GetObjectItem(root, "display");
++                auto trial_item = cJSON_GetObjectItem(root, "is_trial");
++                std::string title = cJSON_IsString(title_item) ? title_item->valuestring : "";
++                std::string artist = cJSON_IsString(artist_item) ? artist_item->valuestring : "";
++                std::string disp = cJSON_IsString(disp_item) ? disp_item->valuestring : "";
++                bool is_trial = cJSON_IsTrue(trial_item);
++                XiaoqiTvUi::Instance().StartMusic(title, artist, disp, is_trial);
++            } else if (strcmp(cmd_str, "music_stop") == 0) {
++                XiaoqiTvUi::Instance().StopMusic();
++            } else {
++                ESP_LOGW(TAG, "Unknown xiaoqi_ui cmd: %s", cmd_str);
++            }
+         } else if (strcmp(type->valuestring, "mcp") == 0) {
+             auto payload = cJSON_GetObjectItem(root, "payload");
+             if (cJSON_IsObject(payload)) {
+@@ -1218,6 +1294,7 @@ void Application::ContinueWakeWordInvoke(const std::string& wake_word) {
+ 
+ void Application::HandleStateChangedEvent() {
+     DeviceState new_state = state_machine_.GetState();
++    XiaoqiTvUi::Instance().SetDeviceState(static_cast<int>(new_state));
+     clock_ticks_ = 0;
+     // Any state change invalidates a pending deferred listening start;
+     // the Listening case below re-arms it when needed.
+diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
+index a3248a1..8573854 100644
+--- a/main/audio/audio_service.cc
++++ b/main/audio/audio_service.cc
+@@ -1,4 +1,5 @@
+ #include "audio_service.h"
++#include "display/xiaoqi_tv_ui.h"
+ #include <esp_log.h>
+ #include <cstring>
+ 
+@@ -348,6 +349,7 @@ void AudioService::AudioOutputTask() {
+             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
+         }
+ 
++        XiaoqiTvUi::FeedOutputPcm(task.pcm.data(), task.pcm.size(), codec_->output_sample_rate());
+         codec_->OutputData(task.pcm);
+ 
+         /* Update the last output time */
 diff --git a/main/audio/codecs/no_audio_codec.cc b/main/audio/codecs/no_audio_codec.cc
 index 14256df..6a1ba8b 100644
 --- a/main/audio/codecs/no_audio_codec.cc
@@ -16,10 +169,18 @@ index 14256df..6a1ba8b 100644
      ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &std_cfg));
      ESP_LOGI(TAG, "Duplex channels created");
 diff --git a/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc b/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
-index 431cc43..42e73d6 100644
+index 431cc43..279a5a9 100644
 --- a/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
 +++ b/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
-@@ -85,7 +85,7 @@ private:
+@@ -1,6 +1,7 @@
+ #include "wifi_board.h"
+ #include "codecs/no_audio_codec.h"
+ #include "display/lcd_display.h"
++#include "display/xiaoqi_tv_ui.h"
+ #include "system_reset.h"
+ #include "application.h"
+ #include "button.h"
+@@ -85,7 +86,7 @@ private:
          io_config.cs_gpio_num = DISPLAY_CS_PIN;
          io_config.dc_gpio_num = DISPLAY_DC_PIN;
          io_config.spi_mode = DISPLAY_SPI_MODE;
@@ -28,7 +189,7 @@ index 431cc43..42e73d6 100644
          io_config.trans_queue_depth = 10;
          io_config.lcd_cmd_bits = 8;
          io_config.lcd_param_bits = 8;
-@@ -109,9 +109,9 @@ private:
+@@ -109,9 +110,9 @@ private:
          ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io, &panel_config, &panel));
  #endif
          
@@ -41,8 +202,18 @@ index 431cc43..42e73d6 100644
          esp_lcd_panel_invert_color(panel, DISPLAY_INVERT_COLOR);
          esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
          esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+@@ -131,6 +132,9 @@ private:
+             }
+             app.ToggleChatState();
+         });
++        boot_button_.OnDoubleClick([]() {
++            XiaoqiTvUi::Instance().CycleChannel();
++        });
+     }
+ 
+     // 物联网初始化，添加对 AI 可见设备
 diff --git a/main/boards/bread-compact-wifi-lcd/config.h b/main/boards/bread-compact-wifi-lcd/config.h
-index 12d3802..e7d94c4 100644
+index 12d3802..46a36ae 100644
 --- a/main/boards/bread-compact-wifi-lcd/config.h
 +++ b/main/boards/bread-compact-wifi-lcd/config.h
 @@ -3,11 +3,12 @@
@@ -60,3 +231,121 @@ index 12d3802..e7d94c4 100644
  
  #ifdef AUDIO_I2S_METHOD_SIMPLEX
  
+@@ -45,11 +46,11 @@
+ 
+ #ifdef CONFIG_LCD_ST7789_240X320
+ #define LCD_TYPE_ST7789_SERIAL
+-#define DISPLAY_WIDTH   240
+-#define DISPLAY_HEIGHT  320
+-#define DISPLAY_MIRROR_X false
++#define DISPLAY_WIDTH   320
++#define DISPLAY_HEIGHT  240
++#define DISPLAY_MIRROR_X true
+ #define DISPLAY_MIRROR_Y false
+-#define DISPLAY_SWAP_XY false
++#define DISPLAY_SWAP_XY true
+ #define DISPLAY_INVERT_COLOR    true
+ #define DISPLAY_RGB_ORDER  LCD_RGB_ELEMENT_ORDER_RGB
+ #define DISPLAY_OFFSET_X  0
+diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
+index 7be9bad..ee85605 100644
+--- a/main/display/lcd_display.cc
++++ b/main/display/lcd_display.cc
+@@ -1,4 +1,5 @@
+ #include "lcd_display.h"
++#include "xiaoqi_tv_ui.h"
+ #include "assets/lang_config.h"
+ #include "gif/lvgl_gif.h"
+ #include "lvgl_theme.h"
+@@ -555,6 +556,10 @@ void LcdDisplay::SetupUI() {
+     lv_obj_set_style_text_font(emoji_label_, large_icon_font, 0);
+     lv_obj_set_style_text_color(emoji_label_, lvgl_theme->text_color(), 0);
+     lv_label_set_text(emoji_label_, MATERIAL_SYMBOLS_ROBOT_2);
++
++    if (width_ == 320 && height_ == 240) {
++        XiaoqiTvUi::Instance().Attach(display_, text_font);
++    }
+ }
+ #if CONFIG_IDF_TARGET_ESP32P4
+ #define MAX_MESSAGES 40
+@@ -566,6 +571,7 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+         ESP_LOGW(TAG, "SetChatMessage('%s', '%s') called before SetupUI() - message will be lost!",
+                  role, content);
+     }
++    XiaoqiTvUi::Instance().SetSubtitle(role, content);
+     DisplayLockGuard lock(this);
+     if (content_ == nullptr) {
+         if (setup_ui_called_) {
+@@ -854,6 +860,9 @@ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
+ }
+ 
+ void LcdDisplay::RemoveChatMessage(const char* role, const char* content) {
++    if (role != nullptr && strcmp(role, "system") != 0) {
++        XiaoqiTvUi::Instance().RemoveSubtitleIfMatch(content);
++    }
+     DisplayLockGuard lock(this);
+     if (content_ == nullptr || role == nullptr || content == nullptr) {
+         return;
+@@ -886,6 +895,7 @@ void LcdDisplay::RemoveChatMessage(const char* role, const char* content) {
+ }
+ 
+ void LcdDisplay::ClearChatMessages() {
++    XiaoqiTvUi::Instance().ClearSubtitle();
+     DisplayLockGuard lock(this);
+     if (content_ == nullptr) {
+         return;
+@@ -1096,6 +1106,10 @@ void LcdDisplay::SetupUI() {
+     lv_obj_set_style_text_color(low_battery_label_, lv_color_white(), 0);
+     lv_obj_center(low_battery_label_);
+     lv_obj_add_flag(low_battery_popup_, LV_OBJ_FLAG_HIDDEN);
++
++    if (width_ == 320 && height_ == 240) {
++        XiaoqiTvUi::Instance().Attach(display_, text_font);
++    }
+ }
+ 
+ void LcdDisplay::SetPreviewImage(std::unique_ptr<LvglImage> image) {
+@@ -1139,6 +1153,7 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+         ESP_LOGW(TAG, "SetChatMessage('%s', '%s') called before SetupUI() - message will be lost!",
+                  role, content);
+     }
++    XiaoqiTvUi::Instance().SetSubtitle(role, content);
+     DisplayLockGuard lock(this);
+     if (chat_message_label_ == nullptr) {
+         if (setup_ui_called_) {
+@@ -1169,6 +1184,9 @@ void LcdDisplay::SetChatMessage(const char* role, const char* content) {
+ }
+ 
+ void LcdDisplay::RemoveChatMessage(const char* role, const char* content) {
++    if (role != nullptr && strcmp(role, "system") != 0) {
++        XiaoqiTvUi::Instance().RemoveSubtitleIfMatch(content);
++    }
+     DisplayLockGuard lock(this);
+     if (chat_message_label_ == nullptr || content == nullptr ||
+         strcmp(lv_label_get_text(chat_message_label_), content) != 0) {
+@@ -1183,6 +1201,7 @@ void LcdDisplay::RemoveChatMessage(const char* role, const char* content) {
+ }
+ 
+ void LcdDisplay::ClearChatMessages() {
++    XiaoqiTvUi::Instance().ClearSubtitle();
+     DisplayLockGuard lock(this);
+     // In non-wechat mode, just clear the chat message label and hide the bar
+     if (chat_message_label_ != nullptr) {
+@@ -1195,6 +1214,7 @@ void LcdDisplay::ClearChatMessages() {
+ #endif
+ 
+ bool LcdDisplay::SetEmotion(const char* emotion) {
++    XiaoqiTvUi::Instance().SetEmotion(emotion);
+     if (!setup_ui_called_) {
+         ESP_LOGW(TAG, "SetEmotion('%s') called before SetupUI() - emotion will not be displayed!",
+                  emotion);
+@@ -1433,6 +1453,9 @@ void LcdDisplay::SetTheme(Theme* theme) {
+     // Update low battery popup
+     lv_obj_set_style_bg_color(low_battery_popup_, lvgl_theme->low_battery_color(), 0);
+ 
++    // Keep retro mini-TV Chinese labels bound to the active theme font (e.g. after assets.Apply())
++    XiaoqiTvUi::Instance().ApplyTextFont(text_font);
++
+     // No errors occurred. Save theme to settings
+     Display::SetTheme(lvgl_theme);
+ }

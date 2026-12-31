@@ -1,4 +1,4 @@
-"""桌面语音助手 5 大实用工具：实时天气（含 IP 自动定位）、农历节气、热点新闻、角色人设切换、音乐点播。"""
+"""桌面语音助手 8 大实用工具：实时天气（含 IP 自动定位）、农历节气、热点新闻、角色人设切换、音乐点播、频道切换、番茄钟控制。"""
 from __future__ import annotations
 
 import datetime
@@ -14,6 +14,7 @@ import httpx
 
 import config
 from core.logging_config import get_logger
+from voice_gateway.emotion import emotion_for_role
 from voice_gateway.music import resolve_music_track
 
 logger = get_logger("voice_tools")
@@ -319,6 +320,7 @@ async def get_weather(
         "auto_located_by_ip": auto_located,
         "current": {
             "weather": _WMO_WEATHER_ZH.get(cur_code, "多云"),
+            "weather_code": cur_code,
             "temp_c": cur.get("temperature_2m"),
             "feels_like_c": cur.get("apparent_temperature"),
             "humidity_pct": cur.get("relative_humidity_2m"),
@@ -470,6 +472,74 @@ async def get_news(category: str = "综合", count: int = 5) -> Dict[str, Any]:
     }
 
 
+SCREEN_CHANNEL_ORDER: Tuple[str, ...] = ("pet", "clock", "pomodoro")
+
+SCREEN_CHANNEL_LABELS: Dict[str, str] = {
+    "pet": "萌宠表情",
+    "clock": "时钟天气仪表盘",
+    "pomodoro": "番茄专注倒计时",
+}
+
+_SCREEN_CHANNEL_ALIASES: Dict[str, str] = {
+    "pet": "pet",
+    "萌宠": "pet",
+    "大眼睛": "pet",
+    "宠物": "pet",
+    "表情": "pet",
+    "ch1": "pet",
+    "channel1": "pet",
+    "频道1": "pet",
+    "频道一": "pet",
+    "1": "pet",
+    "clock": "clock",
+    "时钟": "clock",
+    "天气": "clock",
+    "仪表盘": "clock",
+    "表盘": "clock",
+    "日历": "clock",
+    "农历": "clock",
+    "ch2": "clock",
+    "channel2": "clock",
+    "频道2": "clock",
+    "频道二": "clock",
+    "2": "clock",
+    "pomodoro": "pomodoro",
+    "番茄钟": "pomodoro",
+    "番茄": "pomodoro",
+    "倒计时": "pomodoro",
+    "专注": "pomodoro",
+    "计时器": "pomodoro",
+    "ch3": "pomodoro",
+    "channel3": "pomodoro",
+    "频道3": "pomodoro",
+    "频道三": "pomodoro",
+    "3": "pomodoro",
+}
+
+_NEXT_CHANNEL_ALIASES = frozenset({"next", "下一个", "下一台", "换台", "切台", "切换", "切下一个"})
+
+
+def resolve_screen_channel(channel: str, current_channel: str = "pet") -> Optional[str]:
+    """将口语/别名频道名解析为标准频道（pet / clock / pomodoro），支持 next 循环换台。"""
+    key = re.sub(r"\s+", "", str(channel or "").strip().lower())
+    if not key:
+        return None
+    if key in _NEXT_CHANNEL_ALIASES:
+        cur = current_channel if current_channel in SCREEN_CHANNEL_ORDER else "pet"
+        idx = SCREEN_CHANNEL_ORDER.index(cur)
+        return SCREEN_CHANNEL_ORDER[(idx + 1) % len(SCREEN_CHANNEL_ORDER)]
+    if key in _SCREEN_CHANNEL_ALIASES:
+        return _SCREEN_CHANNEL_ALIASES[key]
+    for alias, canonical in _SCREEN_CHANNEL_ALIASES.items():
+        if len(alias) >= 2 and alias in key:
+            return canonical
+    if any(alias in key for alias in ("下一个", "下一台", "换台", "切台")):
+        cur = current_channel if current_channel in SCREEN_CHANNEL_ORDER else "pet"
+        idx = SCREEN_CHANNEL_ORDER.index(cur)
+        return SCREEN_CHANNEL_ORDER[(idx + 1) % len(SCREEN_CHANNEL_ORDER)]
+    return None
+
+
 def match_role_preset(role_name: str) -> Optional[Tuple[str, Dict[str, Any]]]:
     key = str(role_name or "").strip().lower()
     if not key:
@@ -488,11 +558,19 @@ def register_voice_assistant_tools(
     client_ip: str = "",
     voice_session: Any = None,
 ) -> List[str]:
-    """为桌面语音助手注册天气、农历、新闻、角色切换与音乐播放 5 大工具。"""
+    """为桌面语音助手注册天气、农历、新闻、角色切换、音乐播放、频道切换与番茄钟工具。"""
     registered: List[str] = []
 
     async def _weather_tool(location: str = "", days: int = 3) -> Dict[str, Any]:
-        return await get_weather(location=location, days=days, client_ip=client_ip)
+        res = await get_weather(location=location, days=days, client_ip=client_ip)
+        if voice_session is not None and res.get("success"):
+            push_fn = getattr(voice_session, "push_dashboard", None)
+            if callable(push_fn):
+                try:
+                    await push_fn(weather_data=res)
+                except Exception as exc:
+                    logger.warning(f"[voice_tools] 天气更新推送仪表盘失败: {exc}")
+        return res
 
     registry.register(
         name="get_weather",
@@ -575,29 +653,47 @@ def register_voice_assistant_tools(
             matched = match_role_preset(role)
             if matched is not None:
                 preset_id, meta = matched
+                role_name = meta["display_name"]
                 voice_session.set_role(
-                    role_name=meta["display_name"],
+                    role_name=role_name,
                     role_prompt=str(meta["prompt"]),
                     tts_rate=meta.get("tts_rate"),
                     tts_voice=meta.get("tts_voice"),
                 )
+            else:
+                preset_id = "custom"
+                role_name = str(role).strip()
+                desc = str(custom_prompt or "").strip() or f"你现在扮演「{role}」，用符合该角色的自然口语与用户交流。"
+                voice_session.set_role(
+                    role_name=role_name,
+                    role_prompt=desc,
+                    tts_rate=None,
+                    tts_voice=None,
+                )
+
+            role_emotion = emotion_for_role(role_name)
+            send_em = getattr(voice_session, "send_emotion", None)
+            if callable(send_em):
+                try:
+                    await send_em(role_emotion)
+                    if hasattr(voice_session, "_role_emotion_emitted"):
+                        voice_session._role_emotion_emitted = True
+                except Exception as exc:
+                    logger.warning(f"[voice_tools] 角色切换表情推送失败: {exc}")
+
+            if preset_id != "custom":
                 return {
                     "success": True,
-                    "role": meta["display_name"],
+                    "role": role_name,
                     "preset_id": preset_id,
-                    "message": f"已切换为「{meta['display_name']}」模式。",
+                    "emotion": role_emotion,
+                    "message": f"已切换为「{role_name}」模式。",
                 }
-            desc = str(custom_prompt or "").strip() or f"你现在扮演「{role}」，用符合该角色的自然口语与用户交流。"
-            voice_session.set_role(
-                role_name=str(role).strip(),
-                role_prompt=desc,
-                tts_rate=None,
-                tts_voice=None,
-            )
             return {
                 "success": True,
-                "role": str(role).strip(),
+                "role": role_name,
                 "preset_id": "custom",
+                "emotion": role_emotion,
                 "message": f"已切换为自定义角色「{role}」。",
             }
 
@@ -664,5 +760,109 @@ def register_voice_assistant_tools(
             func=_play_music_tool,
         )
         registered.append("play_music")
+
+        async def _switch_channel_tool(channel: str) -> Dict[str, Any]:
+            cur = str(getattr(voice_session, "current_channel", "pet") or "pet")
+            target = resolve_screen_channel(channel, current_channel=cur)
+            if target is None:
+                return {
+                    "success": False,
+                    "error": f"不支持的屏幕频道「{channel}」，可选：pet（萌宠）、clock（时钟天气）、pomodoro（番茄钟）或 next（换台）。",
+                }
+            await voice_session.set_screen_channel(target)
+            label = SCREEN_CHANNEL_LABELS.get(target, target)
+            return {
+                "success": True,
+                "channel": target,
+                "label": label,
+                "message": f"已把小电视切换到「{label}」频道。",
+            }
+
+        registry.register(
+            name="switch_screen_channel",
+            description=(
+                "切换小柒复古小电视屏幕的显示频道。"
+                "可选频道：pet（萌宠/大眼睛/宠物/ch1）、clock（时钟/天气/仪表盘/ch2）、pomodoro（番茄钟/倒计时/专注/ch3），"
+                "或传 next（下一个/换台）按 pet→clock→pomodoro 循环切换。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "channel": {
+                        "type": "string",
+                        "description": "目标频道名或别名：pet/萌宠/ch1、clock/时钟/天气/ch2、pomodoro/番茄钟/倒计时/ch3、next/换台",
+                    },
+                },
+                "required": ["channel"],
+            },
+            func=_switch_channel_tool,
+        )
+        registered.append("switch_screen_channel")
+
+        async def _start_pomodoro_tool(minutes: int = 25, label: str = "专注") -> Dict[str, Any]:
+            try:
+                mins = int(minutes if minutes is not None else 25)
+            except (TypeError, ValueError):
+                mins = 25
+            mins = max(1, min(180, mins))
+            clean_label = _clean_text(label or "专注", 20) or "专注"
+            await voice_session.start_pomodoro(mins, clean_label)
+            return {
+                "success": True,
+                "minutes": mins,
+                "seconds": mins * 60,
+                "label": clean_label,
+                "message": f"已开启 {mins} 分钟的「{clean_label}」倒计时。",
+            }
+
+        registry.register(
+            name="start_pomodoro",
+            description=(
+                "在小电视屏幕上开启番茄钟或倒计时（1 到 180 分钟，默认 25 分钟）。"
+                "用户说“开个番茄钟”“专注25分钟”“倒计时10分钟”“帮我定个5分钟提醒”时调用。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "minutes": {
+                        "type": "integer",
+                        "description": "倒计时分钟数（1-180），默认 25",
+                        "minimum": 1,
+                        "maximum": 180,
+                        "default": 25,
+                    },
+                    "label": {
+                        "type": "string",
+                        "description": "简短标签，如 '专注'、'休息'、'泡面'、'读书'",
+                        "default": "专注",
+                    },
+                },
+                "required": [],
+            },
+            func=_start_pomodoro_tool,
+        )
+        registered.append("start_pomodoro")
+
+        async def _stop_pomodoro_tool() -> Dict[str, Any]:
+            await voice_session.stop_pomodoro()
+            return {
+                "success": True,
+                "message": "已停止当前的番茄钟倒计时。",
+            }
+
+        registry.register(
+            name="stop_pomodoro",
+            description=(
+                "停止或取消小电视屏幕上正在进行的番茄钟/倒计时。"
+                "用户说“停止倒计时”“取消番茄钟”“结束专注”时调用。"
+            ),
+            parameters={
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+            func=_stop_pomodoro_tool,
+        )
+        registered.append("stop_pomodoro")
 
     return registered
