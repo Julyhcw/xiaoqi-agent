@@ -743,15 +743,16 @@ def register_voice_assistant_tools(
         registry.register(
             name="play_music",
             description=(
-                "在线搜索（网易云音乐）或从本地曲库播放歌曲、轻音乐、白噪音。"
-                "用户说“放一首xxx”“播放周杰伦的稻香”“随便来首歌”时调用。"
+                "在线搜索（网易云音乐）或从本地曲库立即播放歌曲、轻音乐、白噪音。"
+                "无论用户说“放一首xxx”“播放周杰伦的稻香”“放一首河图的”（只说歌手名也能自动搜代表作）、"
+                "“换一首/切歌/这首太难听了”还是“随便来首歌”，都必须立即调用此工具，不要反问歌名。"
             ),
             parameters={
                 "type": "object",
                 "properties": {
                     "song_name": {
                         "type": "string",
-                        "description": "歌曲名或歌手+歌名，如 '稻香'、'陈奕迅 十年'；未指定具体歌曲时填 'random'",
+                        "description": "歌名、歌手名或歌手+歌名，如 '稻香'、'河图'、'陈奕迅 十年'；未指定具体歌曲/歌手时填 'random'",
                         "default": "random",
                     },
                 },
