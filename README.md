@@ -25,7 +25,7 @@ xiaoqi-agent/
 ## 核心特性
 
 ### 1. 云端自建语音网关与 Agent（`qi-agent/` + `deploy/`）
-- **单进程直连 ESP32**：原生实现 `/xiaozhi/ota/`、`/xiaozhi/v1/` WebSocket、SileroVAD ONNX 控尾、设备端 MCP 桥接与 60ms Opus 节拍流控，无需额外部署中转层。
+- **单进程直连 ESP32**：原生实现 `/xiaoqi/ota/`、`/xiaoqi/v1/` WebSocket、SileroVAD ONNX 控尾、设备端 MCP 桥接与 60ms Opus 节拍流控，无需额外部署中转层。
 - **低延迟语音链路**：阿里云百炼 `paraformer-realtime-v2` 流式 ASR（`qwen3-asr-flash` 自动兜底）→ `qwen4-35b-a3b`（非思考模式，首字 ~325ms）→ `cosyvoice-v2` 并行预建连流式 TTS。
 - **内置 6 大实用语音工具**：
   - `web_search`：博查 Bocha + Tavily 双引擎实时联网搜索
@@ -58,7 +58,7 @@ docker compose -f docker-compose.2c2g.yml up -d --build
 
 # 3. 验证服务健康
 curl -s http://127.0.0.1:8003/health
-curl -s http://127.0.0.1:8003/xiaozhi/ota/
+curl -s http://127.0.0.1:8003/xiaoqi/ota/
 ```
 
 本地开发与单元测试：

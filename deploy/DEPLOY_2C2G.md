@@ -28,7 +28,7 @@ cp .env.voice.example .env
 
 编辑 `/opt/qi-agent/qi-agent/.env`，按需填入真实密钥（切勿提交 `.env`）：
 - `DASHSCOPE_API_KEY`：阿里云百炼 API Key（同时驱动 `qwen4-35b-a3b` LLM、`paraformer-realtime-v2` ASR 与 `cosyvoice-v2` TTS）
-- `VOICE_PUBLIC_WS_URL`：`ws://你的云服务器公网IP:8000/xiaozhi/v1/`
+- `VOICE_PUBLIC_WS_URL`：`ws://你的云服务器公网IP:8000/xiaoqi/v1/`
 - `TAVILY_API_KEY` / `BOCHA_API_KEY`：联网搜索密钥（至少填一个）
 - `OPENAI_COMPAT_API_KEY`：自定义强随机密码（用于 `/v1/chat/completions` 接口）
 - `NETEASE_MUSIC_COOKIE`（可选）：留空即可播放大量非 VIP 歌曲；填入网易云黑胶 VIP 的 `MUSIC_U=...` 可解锁完整 VIP 曲库
@@ -56,7 +56,7 @@ cp .env.voice.example .env
 curl -s http://127.0.0.1:8003/health
 
 # 2. OTA 地址检查
-curl -s http://127.0.0.1:8003/xiaozhi/ota/
+curl -s http://127.0.0.1:8003/xiaoqi/ota/
 
 # 3. 查看双容器内存与健康状态
 docker stats --no-stream
@@ -66,5 +66,5 @@ docker stats --no-stream
 
 ## 4. 配置 ESP32-S3 指向你的云服务器
 
-* **方式 A（免重刷配网修改）**：重启开机时按一下 `BOOT` 键进入配网热点 → 手机连上热点后打开 `http://192.168.4.1` → 在自定义 OTA 地址填入 `http://你的云服务器公网IP:8003/xiaozhi/ota/`。
+* **方式 A（免重刷配网修改）**：重启开机时按一下 `BOOT` 键进入配网热点 → 手机连上热点后打开 `http://192.168.4.1` → 在自定义 OTA 地址填入 `http://你的云服务器公网IP:8003/xiaoqi/ota/`。
 * **方式 B（写入固件默认地址）**：按 [`../firmware/README.md`](../firmware/README.md) 编译烧录时在 `sdkconfig.defaults.local` 中设置 `CONFIG_OTA_URL`。

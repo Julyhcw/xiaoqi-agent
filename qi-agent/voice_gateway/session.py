@@ -75,7 +75,7 @@ def is_goodbye_utterance(text: str) -> bool:
 def _device_to_user_id(device_id: str) -> str:
     cleaned = _SAFE_DEVICE_RE.sub("_", str(device_id or "").strip()).strip("._-")
     if not cleaned:
-        return getattr(config, "OPENAI_COMPAT_DEFAULT_USER_ID", "xiaozhi_default")
+        return getattr(config, "OPENAI_COMPAT_DEFAULT_USER_ID", "xiaoqi_default")
     return f"esp32_{cleaned[:48]}"
 
 

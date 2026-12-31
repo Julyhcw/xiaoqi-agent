@@ -236,7 +236,7 @@ def test_v1_chat_completions_external_mcp_tool_passthrough(monkeypatch):
                 },
             }
         ]
-        # 1st call: agent hands off external ESP32 tool_call to xiaozhi-esp32-server
+        # 1st call: agent hands off external ESP32 tool_call to external gateway
         r1 = client.post(
             "/v1/chat/completions",
             json={
@@ -283,11 +283,11 @@ def test_v1_chat_completions_external_mcp_tool_passthrough(monkeypatch):
 
 
 def test_exposed_api_routes_trimmed_to_expected_surface():
-    """验证 qi-agent 仅暴露 /health、/v1/models、/v1/chat/completions 与 /xiaozhi/ota/ HTTP 路径。"""
+    """验证 qi-agent 仅暴露 /health、/v1/models、/v1/chat/completions 与 /xiaoqi/ota/ HTTP 路径。"""
     import main
 
     paths = set(main.app.openapi().get("paths", {}).keys())
-    assert paths == {"/health", "/v1/models", "/v1/chat/completions", "/xiaozhi/ota/"}
+    assert paths == {"/health", "/v1/models", "/v1/chat/completions", "/xiaoqi/ota/"}
 
     client = TestClient(main.app)
     assert client.get("/health").status_code == 200

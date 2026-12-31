@@ -558,7 +558,7 @@ TAVILY_API_URL = os.getenv("TAVILY_API_URL", "https://api.tavily.com/search").st
 # OpenAI 兼容接口（供外部 OpenAI SDK 调用 /v1/chat/completions）
 OPENAI_COMPAT_API_KEY = os.getenv("OPENAI_COMPAT_API_KEY", "").strip()
 OPENAI_COMPAT_DEFAULT_USER_ID = (
-    os.getenv("OPENAI_COMPAT_DEFAULT_USER_ID", "xiaozhi_default").strip() or "xiaozhi_default"
+    os.getenv("OPENAI_COMPAT_DEFAULT_USER_ID", "xiaoqi_default").strip() or "xiaoqi_default"
 )
 OPENAI_COMPAT_STRIP_MARKDOWN = os.getenv("OPENAI_COMPAT_STRIP_MARKDOWN", "true").strip().lower() in {
     "1",

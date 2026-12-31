@@ -1,4 +1,4 @@
-"""ESP32 小智硬件直连路由：OTA（GET/POST /xiaozhi/ota/）与 WebSocket（/xiaozhi/v1/）。"""
+"""ESP32 小柒硬件直连路由：OTA（GET/POST /xiaoqi/ota/）与 WebSocket（/xiaoqi/v1/）。"""
 from __future__ import annotations
 
 import json
@@ -30,10 +30,10 @@ def _resolve_public_ws_url(request: Request) -> str:
         return configured
     scheme = "wss" if request.url.scheme == "https" else "ws"
     host = request.headers.get("host") or request.url.netloc or "127.0.0.1:8003"
-    return f"{scheme}://{host}/xiaozhi/v1/"
+    return f"{scheme}://{host}/xiaoqi/v1/"
 
 
-@router.get("/xiaozhi/ota/")
+@router.get("/xiaoqi/ota/")
 async def ota_health(request: Request):
     ws_url = _resolve_public_ws_url(request)
     return PlainTextResponse(
@@ -41,7 +41,7 @@ async def ota_health(request: Request):
     )
 
 
-@router.post("/xiaozhi/ota/")
+@router.post("/xiaoqi/ota/")
 async def ota_check(request: Request):
     device_id = (request.headers.get("device-id") or "").strip()
     client_id = (request.headers.get("client-id") or "").strip()
@@ -102,7 +102,7 @@ def _extract_client_ip(websocket: WebSocket) -> str:
     return ""
 
 
-@router.websocket("/xiaozhi/v1/")
+@router.websocket("/xiaoqi/v1/")
 async def voice_websocket_endpoint(websocket: WebSocket):
     if _voice_agent_runner is None:
         await websocket.close(code=1011, reason="voice runner not initialized")

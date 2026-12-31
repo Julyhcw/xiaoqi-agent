@@ -1,4 +1,4 @@
-"""OpenAI 兼容流式适配层（供 xiaozhi-esp32-server 及标准 OpenAI SDK 调用）。
+"""OpenAI 兼容流式适配层（供标准 OpenAI SDK 及外部语音网关调用）。
 
 路由：
 - GET  /v1/models
@@ -169,7 +169,7 @@ def _verify_api_key(request: Request) -> None:
 
 
 def _resolve_identity(request: Request, body: OpenAIChatCompletionRequest) -> Tuple[str, str]:
-    default_user = getattr(config, "OPENAI_COMPAT_DEFAULT_USER_ID", "xiaozhi_default")
+    default_user = getattr(config, "OPENAI_COMPAT_DEFAULT_USER_ID", "xiaoqi_default")
     raw_user = (
         request.headers.get("x-user-id")
         or request.headers.get("x-device-id")

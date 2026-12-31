@@ -3,7 +3,7 @@
 Qi-Agent 是面向 ESP32-S3 语音硬件的一体化单容器 Python 智能体服务，同时提供 **ESP32 直连语音网关（OTA + WebSocket）** 与 **OpenAI 兼容 HTTP 接口**（基于 FastAPI，内置 `/openapi.json` 与 `/docs`）。
 
 - **默认监听端口**：`8003`（Docker 同时映射 `8000:8003` 与 `8003:8003`）
-- **公网地址**：OTA `http://<公网IP>:8003/xiaozhi/ota/`，WebSocket `ws://<公网IP>:8000/xiaozhi/v1/`
+- **公网地址**：OTA `http://<公网IP>:8003/xiaoqi/ota/`，WebSocket `ws://<公网IP>:8000/xiaoqi/v1/`
 - **字符编码**：`UTF-8`
 
 ---
@@ -21,10 +21,10 @@ Qi-Agent 是面向 ESP32-S3 语音硬件的一体化单容器 Python 智能体�
 ### 2. 用户与会话隔离（记忆持久化）
 每次调用 `POST /v1/chat/completions` 时，服务按以下优先级解析用户 ID 与会话 ID（并自动清洗非 `[A-Za-z0-9._-]` 字符、限制最长 64 字符，防止路径遍历）：
 
-- **`user_id` 优先级**：`X-User-Id` 请求头 > `X-Device-Id` 请求头 > 请求体 `user` 字段 > 环境变量 `OPENAI_COMPAT_DEFAULT_USER_ID`（默认 `xiaozhi_default`）
+- **`user_id` 优先级**：`X-User-Id` 请求头 > `X-Device-Id` 请求头 > 请求体 `user` 字段 > 环境变量 `OPENAI_COMPAT_DEFAULT_USER_ID`（默认 `xiaoqi_default`）
 - **`session_id` 优先级**：`X-Session-Id` 请求头 > `voice_{user_id}`
 
-服务端会在 `USER_SPACE_BASE/{user_id}` 下独立维护该设备的会话记录与长期记忆（`FileMemoryManager`），因此在 `xiaozhi-esp32-server` 侧应保持 `Memory: nomem`，避免双份记忆冲突。
+服务端会在 `USER_SPACE_BASE/{user_id}` 下独立维护该设备的会话记录与长期记忆（`FileMemoryManager`）。
 
 ---
 
@@ -33,8 +33,8 @@ Qi-Agent 是面向 ESP32-S3 语音硬件的一体化单容器 Python 智能体�
 | 方法 | 路径 | 鉴权 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `GET` | `/health` | 否 | 服务存活探针 |
-| `GET/POST` | `/xiaozhi/ota/` | 否 | ESP32-S3 OTA 握手，下发服务器时间与 WebSocket 地址 |
-| `WS` | `/xiaozhi/v1/` | 否 | ESP32-S3 实时语音通道（60ms Opus 音频流 + `hello`/`listen`/`abort`/`stt`/`tts`/`mcp`） |
+| `GET/POST` | `/xiaoqi/ota/` | 否 | ESP32-S3 OTA 握手，下发服务器时间与 WebSocket 地址 |
+| `WS` | `/xiaoqi/v1/` | 否 | ESP32-S3 实时语音通道（60ms Opus 音频流 + `hello`/`listen`/`abort`/`stt`/`tts`/`mcp`） |
 | `GET` | `/v1/models` | 是 | 查询当前环境可用模型列表（OpenAI 兼容） |
 | `POST` | `/v1/chat/completions` | 是 | 流式 / 非流式对话、联网搜索与外部工具透传（OpenAI 兼容） |
 
@@ -48,7 +48,7 @@ Qi-Agent 是面向 ESP32-S3 语音硬件的一体化单容器 Python 智能体�
 
 **请求示例**
 ```bash
-curl -s http://127.0.0.1:7701/health
+curl -s http://127.0.0.1:8003/health
 ```
 
 **成功响应（`200 OK`）**
@@ -69,7 +69,7 @@ curl -s http://127.0.0.1:7701/health
 
 **请求示例**
 ```bash
-curl -s http://127.0.0.1:7701/v1/models \
+curl -s http://127.0.0.1:8003/v1/models \
   -H "Authorization: Bearer <OPENAI_COMPAT_API_KEY>"
 ```
 
@@ -92,7 +92,7 @@ curl -s http://127.0.0.1:7701/v1/models \
 
 ### 3. 对话补全：`POST /v1/chat/completions`
 
-OpenAI Chat Completions 兼容接口，直接对接 `xiaozhi-esp32-server` 的 `OpenAILLM` 或任意 OpenAI SDK。
+OpenAI Chat Completions 兼容接口，直接对接任意标准 OpenAI SDK 或外部语音网关。
 
 #### 请求头
 | 名称 | 必填 | 说明 |
@@ -109,7 +109,7 @@ OpenAI Chat Completions 兼容接口，直接对接 `xiaozhi-esp32-server` 的 `
 | `model` | `string` | 否 | `llm_models.py` 默认模型 | 指定模型键名；若传入未配置的模型名，将自动回退到当前环境默认模型 |
 | `messages` | `array<Message>` | 是 | — | OpenAI 格式消息列表（至少 1 条）；`content` 支持字符串或 `[{"type": "text", "text": "..."}]` |
 | `stream` | `boolean` | 否 | `false` | `true` 返回 SSE 流式输出（推荐语音场景）；`false` 返回完整 JSON |
-| `user` | `string` | 否 | `xiaozhi_default` | 用户标识（当未传 `X-User-Id` / `X-Device-Id` 时生效） |
+| `user` | `string` | 否 | `xiaoqi_default` | 用户标识（当未传 `X-User-Id` / `X-Device-Id` 时生效） |
 | `tools` | `array<object>` | 否 | `null` | 调用方挂载的外部工具定义（OpenAI Function Schema），如 ESP32 设备端 MCP 工具 |
 | `tool_choice` | `any` | 否 | `null` | OpenAI 兼容字段（透传保留） |
 | `temperature` | `number` | 否 | `null` | OpenAI 兼容字段；不传时按 `llm_models.py` 的思考/非思考模式参数生效 |
@@ -127,12 +127,12 @@ OpenAI Chat Completions 兼容接口，直接对接 `xiaozhi-esp32-server` 的 `
 
 **请求示例**
 ```bash
-curl -N -X POST http://127.0.0.1:7701/v1/chat/completions \
+curl -N -X POST http://127.0.0.1:8003/v1/chat/completions \
   -H "Authorization: Bearer <OPENAI_COMPAT_API_KEY>" \
   -H "Content-Type: application/json" \
   -H "X-Device-Id: esp32_desk_01" \
   -d '{
-    "model": "Qwen4-35B-A3B",
+    "model": "qwen4-35b-a3b",
     "stream": true,
     "messages": [
       {"role": "user", "content": "帮我查一下上海今天天气"}
@@ -244,19 +244,18 @@ data: [DONE]
 | `OPENAI_COMPAT_STRIP_MARKDOWN` | `true` | 自动清洗输出中的 Markdown 与 URL |
 | `WEB_SEARCH_PROVIDER` | `auto` | `auto` / `bocha` / `tavily`（`auto` 自动优先博查并支持失败降级） |
 | `TAVILY_API_KEY` / `BOCHA_API_KEY` | `<密钥>` | 联网搜索服务密钥 |
-| `AMD_RADEON_API_KEY` | `<密钥>` | `Qwen4-35B-A3B` 上游模型密钥 |
+| `DASHSCOPE_API_KEY` | `<密钥>` | 阿里云百炼密钥（驱动 `qwen4-35b-a3b` LLM、`paraformer-realtime-v2` ASR 与 `cosyvoice-v2` TTS） |
+| `VOICE_PUBLIC_WS_URL` | `ws://<公网IP>:8000/xiaoqi/v1/` | OTA 返回给 ESP32 的 WebSocket 语音通道地址 |
+| `NETEASE_MUSIC_API_URL` | `http://netease-api:3000` | 内网网易云音乐检索服务地址 |
 
-### `xiaozhi-esp32-server` 对接配置片段
-```yaml
-selected_module:
-  LLM: OpenAILLM
-  Memory: nomem
-  Intent: function_call
+### ESP32 直连测试示例
+```bash
+# 1. 验证 OTA 握手地址
+curl -s http://127.0.0.1:8003/xiaoqi/ota/
 
-LLM:
-  OpenAILLM:
-    type: openai
-    model_name: Qwen4-35B-A3B
-    url: http://qi-agent:7701/v1
-    api_key: <与 qi-agent/.env 中的 OPENAI_COMPAT_API_KEY 一致>
+# 2. 模拟 ESP32 POST OTA 下发 WebSocket 配置
+curl -s -X POST http://127.0.0.1:8003/xiaoqi/ota/ \
+  -H "Content-Type: application/json" \
+  -H "Device-Id: 68:ee:8f:4c:31:04" \
+  -d '{"application":{"version":"2.6.1"}}'
 ```

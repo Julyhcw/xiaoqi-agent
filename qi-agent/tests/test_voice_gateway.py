@@ -19,16 +19,16 @@ from voice_gateway.mcp_bridge import DeviceMCPBridge, sanitize_mcp_tool_name
 
 
 def test_ota_get_and_post_endpoints(monkeypatch):
-    monkeypatch.setattr(config, "VOICE_PUBLIC_WS_URL", "ws://203.0.113.10:8000/xiaozhi/v1/")
+    monkeypatch.setattr(config, "VOICE_PUBLIC_WS_URL", "ws://203.0.113.10:8000/xiaoqi/v1/")
     monkeypatch.setattr(config, "VOICE_TIMEZONE_OFFSET_HOURS", 8)
     client = TestClient(main.app)
 
-    r_get = client.get("/xiaozhi/ota/")
+    r_get = client.get("/xiaoqi/ota/")
     assert r_get.status_code == 200
-    assert "ws://203.0.113.10:8000/xiaozhi/v1/" in r_get.text
+    assert "ws://203.0.113.10:8000/xiaoqi/v1/" in r_get.text
 
     r_post = client.post(
-        "/xiaozhi/ota/",
+        "/xiaoqi/ota/",
         headers={"device-id": "68:ee:8f:4c:31:04", "client-id": "cid-1"},
         json={"application": {"version": "2.6.1"}},
     )
@@ -36,7 +36,7 @@ def test_ota_get_and_post_endpoints(monkeypatch):
     body = r_post.json()
     assert body["server_time"]["timezone_offset"] == 480
     assert body["firmware"]["version"] == "2.6.1"
-    assert body["websocket"]["url"] == "ws://203.0.113.10:8000/xiaozhi/v1/"
+    assert body["websocket"]["url"] == "ws://203.0.113.10:8000/xiaoqi/v1/"
 
 
 def test_pcm_to_wav_bytes_valid_header():
@@ -226,7 +226,7 @@ def test_websocket_hello_and_mcp_handshake(monkeypatch):
 
     client = TestClient(main.app)
     with client.websocket_connect(
-        "/xiaozhi/v1/",
+        "/xiaoqi/v1/",
         headers={"device-id": "68:ee:8f:4c:31:04", "client-id": "cid-test"},
     ) as ws:
         ws.send_text(
