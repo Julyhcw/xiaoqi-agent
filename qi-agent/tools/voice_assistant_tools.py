@@ -28,6 +28,27 @@ _IP_GEO_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _CITY_GEO_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _NEWS_CACHE: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
 
+
+def detect_news_category(user_text: str) -> Optional[str]:
+    """识别明确的今日新闻/热搜查询并返回对应分类（供实时预拉取防模型抄历史编造）。"""
+    raw = str(user_text or "").strip()
+    if not raw or len(raw) > 40:
+        return None
+    if not any(k in raw for k in ("热搜", "热榜", "新闻", "头条", "热点", "要闻")):
+        return None
+    # 避免误拦截非查询句子（如“别播新闻”）
+    if any(k in raw for k in ("不要", "别播", "别看", "别说", "停止", "取消", "什么是")):
+        return None
+    if "微博" in raw:
+        return "微博"
+    if "知乎" in raw:
+        return "知乎"
+    if any(k in raw for k in ("科技", "数码", "互联网", "ai", "AI")):
+        return "科技"
+    if any(k in raw for k in ("财经", "金融", "股市", "经济", "A股")):
+        return "财经"
+    return "综合"
+
 _WMO_WEATHER_ZH: Dict[int, str] = {
     0: "晴",
     1: "大部晴朗",

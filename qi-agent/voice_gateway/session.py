@@ -18,6 +18,7 @@ from voice_gateway.audio import AUDIO_FRAME_DURATION_MS, PRE_BUFFER_FRAMES, Opus
 from voice_gateway.emotion import detect_emotion, sanitize_emotion
 from voice_gateway.mcp_bridge import DeviceMCPBridge
 from voice_gateway.music import MusicTrack, extract_music_request, resolve_music_track, stream_music_pcm
+from tools.voice_assistant_tools import detect_news_category, get_news
 from voice_gateway.speech import (
     BailianCosyVoiceTTS,
     BailianParaformerStreamASR,
@@ -468,6 +469,32 @@ class VoiceSession:
                     f"query={direct_music_query!r} -> track={direct_music_track.display_name}"
                 )
 
+        # 实时新闻/热搜直查注入：避免小模型偷懒照抄几天前历史对话里的假热搜，且省去一次工具往返 (~1.5s)
+        extra_sys = self.active_role_prompt
+        if not direct_music_resolved and not should_close_after_turn:
+            news_cat = detect_news_category(user_text)
+            if news_cat:
+                try:
+                    news_res = await get_news(category=news_cat, count=5)
+                except Exception as exc:
+                    news_res = {"success": False, "error": str(exc)}
+                if news_res.get("success") and news_res.get("items"):
+                    lines = "\n".join(
+                        f"- {it.get('title')}（{it.get('source')}）"
+                        for it in news_res["items"][:5]
+                        if it.get("title")
+                    )
+                    news_block = (
+                        f"【本轮实时「{news_cat}」热搜/新闻结果，已刚刚抓取成功】\n"
+                        f"{lines}\n"
+                        "请严格只基于上述本轮实时标题，用简短自然的纯口语播报前 3 到 5 条，"
+                        "严禁编造、严禁使用 Markdown 列表或加粗符号、严禁引用历史对话中的旧热搜。"
+                    )
+                    extra_sys = f"{extra_sys}\n\n{news_block}".strip() if extra_sys else news_block
+                    logger.info(
+                        f"[voice_session] 已实时预拉取新闻 category={news_cat} count={len(news_res['items'])}"
+                    )
+
         async def _agent_text_stream() -> AsyncIterator[str]:
             if direct_music_resolved:
                 if direct_music_track is not None:
@@ -508,7 +535,7 @@ class VoiceSession:
                 session_id=self.agent_session_id,
                 user_text=user_text,
                 model=voice_model,
-                extra_system=self.active_role_prompt,
+                extra_system=extra_sys,
                 mcp_bridge=self.mcp_bridge,
                 client_ip=self.client_ip,
                 voice_session=self,

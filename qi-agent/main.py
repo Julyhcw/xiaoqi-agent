@@ -2546,7 +2546,13 @@ async def _run_openai_compat_turn(
                 sess = session_manager.get_session(user_id, session_id)
                 if sess is None:
                     sess = session_manager.create_session(user_id, session_id)
-                hist = session_manager.get_messages_from_session(sess, limit=config.MAX_HISTORY)
+                # 语音桌面场景缩窄滑窗至最近 10 条，避免几天前的旧新闻/旧天气污染当前轮次诱导模型抄历史
+                hist_limit = (
+                    min(int(config.MAX_HISTORY), 10)
+                    if getattr(config, "VOICE_ASSISTANT_MODE", False)
+                    else config.MAX_HISTORY
+                )
+                hist = session_manager.get_messages_from_session(sess, limit=hist_limit)
                 return sess, hist
 
             session, history_messages = await run_file_io(
@@ -2566,6 +2572,13 @@ async def _run_openai_compat_turn(
             runtime_hint = render_runtime_context(None)
             if runtime_hint:
                 agent.system_prompt = f"{agent.system_prompt}\n\n{runtime_hint}"
+            if getattr(config, "VOICE_ASSISTANT_MODE", False):
+                agent.system_prompt = (
+                    f"{agent.system_prompt}\n\n"
+                    "## 实时性红线\n"
+                    "历史对话可能来自过去的日期，凡涉及今日热搜、新闻、天气、农历、时间或播放音乐，"
+                    "严禁复述或抄袭历史对话中的旧答案，必须依据本轮实时工具结果或本轮实时资料作答。"
+                )
             if extra_system:
                 if voice_session is not None:
                     agent.system_prompt = f"{agent.system_prompt}\n\n## 当前切换角色设定\n{extra_system}"
