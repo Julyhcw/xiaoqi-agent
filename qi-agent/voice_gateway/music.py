@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import difflib
 import random
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator, List, Optional
@@ -17,6 +18,67 @@ from core.logging_config import get_logger
 logger = get_logger("voice_music")
 
 _AUDIO_EXTS = {".mp3", ".wav", ".flac", ".m4a", ".ogg", ".opus", ".aac"}
+
+_MUSIC_NEG_RE = re.compile(
+    r"(?:不要|别|不想|停止|停下|暂停|关闭|关掉|取消|怎么|如何|为什么|能不能推荐|有哪些|什么歌|是谁|好听吗|吗$|？|\?)"
+)
+_MUSIC_REQ_RE = re.compile(
+    r"(?:帮我|给我|请|能|可以|再|重新|麻烦)*"
+    r"(?:播放|放|来|点|听|换)"
+    r"(?:一?首|个|点)?"
+    r"(?P<query>[^，。！？,.!?]*?)"
+    r"(?:的?歌曲?|的?音乐|曲子|吧|吗|呀|啊|呢|了)?$"
+)
+_MUSIC_SKIP_RE = re.compile(r"(?:换一?首|切歌|下一首|太难听了|不好听|重新播放|重播)")
+_MUSIC_GENERIC_WORDS = {
+    "", "歌", "歌曲", "音乐", "一首", "随机", "随便", "随机的", "随便的",
+    "点歌", "首歌", "首音乐", "好听的", "好听的歌", "轻音乐",
+}
+
+
+def extract_music_request(user_text: str) -> Optional[str]:
+    """从明确的语音点歌/切歌请求中提取歌名或歌手（用于 LLM 漏调 play_music 时的兜底保护）。"""
+    raw = str(user_text or "").strip()
+    if not raw or len(raw) > 40:
+        return None
+    # 明确否定/提问（如“别放歌”“怎么播放音乐”“周杰伦的歌好听吗”）不拦截
+    if any(k in raw for k in ("不要", "别放", "别播", "别听", "别给我放", "不想听", "停止", "暂停", "关掉", "关闭", "取消", "怎么", "如何", "为什么", "有哪些", "是谁", "好听吗")):
+        return None
+    # 允许“能放一首河图的吗？”这类礼貌点歌，剔除末尾礼貌词后提取核心请求
+    cleaned = re.sub(r"[，。！？,.!?~～]+", " ", raw).strip()
+    # 优先取包含“放/播放/来/点/换”的最后一个分句（如“这首太难听了，能放一首河图的吗”）
+    clauses = [c.strip() for c in cleaned.split() if c.strip()]
+    target = clauses[-1] if clauses else cleaned
+    for c in reversed(clauses):
+        if any(v in c for v in ("播放", "放一", "放首", "来一", "来首", "点一", "点首", "换一", "切歌", "下一首")):
+            target = c
+            break
+    # 去除口语结巴重复（如“能能能放”）和礼貌前缀/后缀
+    target = re.sub(r"(.)\1{2,}", r"\1", target)
+    target = re.sub(r"^(?:请你|帮我|给我|麻烦|可以|能不能|能|我想|我要|再帮我|再给我)+", "", target).strip()
+    target = re.sub(r"(?:好吗|行吗|可以吗|吗|呢|呀|啊|吧|啦)+$", "", target).strip()
+    # 处理“不放呀”等追问重试场景：不盲猜
+    if target in {"不放", "没放", "怎么没放", "没声音"}:
+        return None
+    # 1) 明确点歌/点歌手
+    m = _MUSIC_REQ_RE.match(target)
+    if m:
+        has_music_hint = any(
+            k in raw for k in ("歌", "音乐", "曲", "播放", "放一首", "放首", "来一首", "来首", "点歌", "切歌", "下一首", "换一首")
+        )
+        if not has_music_hint:
+            return None
+        q = (m.group("query") or "").strip()
+        q = re.sub(r"^(?:一?首|个|点)", "", q).strip()
+        q = re.sub(r"(?:的歌|的音乐|的曲子|歌曲|音乐|的)$", "", q).strip()
+        if q.lower() in _MUSIC_GENERIC_WORDS or "随机" in q or "随便" in q:
+            return "random"
+        if 1 <= len(q) <= 24:
+            return q
+    # 2) 纯切歌/换歌指令
+    if _MUSIC_SKIP_RE.search(raw):
+        return "random"
+    return None
 
 
 @dataclass

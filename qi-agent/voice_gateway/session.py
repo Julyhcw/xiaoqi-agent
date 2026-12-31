@@ -17,7 +17,7 @@ from core.logging_config import get_logger
 from voice_gateway.audio import AUDIO_FRAME_DURATION_MS, PRE_BUFFER_FRAMES, OpusCodec, OpusFramePacer
 from voice_gateway.emotion import detect_emotion, sanitize_emotion
 from voice_gateway.mcp_bridge import DeviceMCPBridge
-from voice_gateway.music import MusicTrack, stream_music_pcm
+from voice_gateway.music import MusicTrack, extract_music_request, resolve_music_track, stream_music_pcm
 from voice_gateway.speech import (
     BailianCosyVoiceTTS,
     BailianParaformerStreamASR,
@@ -546,8 +546,17 @@ class VoiceSession:
                     await pacer.put_opus_frame(pkt)
 
                 # 若本轮触发了音乐点播，播完报幕词后无缝推流音乐 PCM → Opus（支持随时按 BOOT/唤醒打断）
+                # 兜底保护：若用户明确点了歌/歌手但模型漏调了 play_music（例如受历史“嘴上答应”上下文干扰），自动补检索播放
                 track = self.pending_music_track
                 self.pending_music_track = None
+                if track is None and not abort_event.is_set() and not should_close_after_turn:
+                    fallback_song = extract_music_request(user_text)
+                    if fallback_song:
+                        logger.warning(
+                            f"[voice_session] 检测到明确点歌请求但模型未调用 play_music，触发兜底检索: "
+                            f"user_text={user_text!r} -> song_name={fallback_song!r}"
+                        )
+                        track = await resolve_music_track(fallback_song)
                 if track is not None and not abort_event.is_set():
                     await self._stream_music_into_pacer(track, pacer, abort_event)
 

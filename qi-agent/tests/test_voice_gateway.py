@@ -703,6 +703,94 @@ async def test_voice_session_closes_websocket_after_goodbye_tts(monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_music_request_extractor_and_hallucination_fallback(monkeypatch):
+    """验证 LLM 漏调 play_music 时，兜底识别器仍能精准提取歌手/歌名并自动播放。"""
+    from voice_gateway.music import MusicTrack, extract_music_request
+    from voice_gateway.session import VoiceSession
+
+    assert extract_music_request("这首太难听了，能能能放一首河图的吗？") == "河图"
+    assert extract_music_request("放一首河图的歌。") == "河图"
+    assert extract_music_request("播放一首河图的歌。") == "河图"
+    assert extract_music_request("播放周杰伦的稻香") == "周杰伦的稻香"
+    assert extract_music_request("给我播放一首随机的音乐。") == "random"
+    assert extract_music_request("换一首") == "random"
+    assert extract_music_request("不要放歌") is None
+    assert extract_music_request("怎么播放音乐") is None
+    assert extract_music_request("切到时钟频道") is None
+    assert extract_music_request("今天天气怎么样") is None
+    assert extract_music_request("不放呀。") is None
+
+    # 模拟模型只嘴上说播放但漏调 play_music，VoiceSession 应自动补调 resolve_music_track 并推流
+    class FakeWS:
+        def __init__(self):
+            self.sent_json = []
+            self.sent_bytes = []
+
+        async def send_text(self, text: str):
+            self.sent_json.append(json.loads(text))
+
+        async def send_bytes(self, data: bytes):
+            self.sent_bytes.append(data)
+
+        async def close(self, code: int = 1000, reason: str = ""):
+            pass
+
+    class FakeCodec:
+        def __init__(self, **_kw):
+            pass
+
+        def reset_encoder_buffer(self):
+            pass
+
+        def encode_pcm_chunk(self, pcm: bytes, flush: bool = False):
+            return [b"opus:" + pcm[:4]] if pcm else []
+
+    class FakeTTS:
+        async def stream_synthesize(self, text_iter, *, on_pcm_chunk, on_sentence_start, abort_event, **_kw):
+            text = "".join([c async for c in text_iter])
+            await on_sentence_start(text)
+            await on_pcm_chunk(b"TTSX" * 10)
+            return 40
+
+    class FakeASR:
+        async def transcribe(self, pcm: bytes) -> str:
+            return "播放一首河图的歌。"
+
+    async def fake_lazy_runner(**kwargs):
+        # 故意不调用 play_music
+        yield {"type": "content", "chunk": "好的，这就为你播放河图的倾尽天下。"}
+        yield {"type": "done", "response": "好的，这就为你播放河图的倾尽天下。"}
+
+    resolved_queries = []
+
+    async def fake_resolve(q: str):
+        resolved_queries.append(q)
+        return MusicTrack(title="倾尽天下", artist="河图", source="http://example/hetu.mp3", is_local=False)
+
+    async def fake_stream(track, *, sample_rate=16000, abort_event=None, **_kw):
+        yield b"HETU" * 10
+
+    monkeypatch.setattr("voice_gateway.session.get_shared_vad_model", lambda _p: MagicMock())
+    monkeypatch.setattr("voice_gateway.session.OpusCodec", FakeCodec)
+    monkeypatch.setattr("voice_gateway.session.resolve_music_track", fake_resolve)
+    monkeypatch.setattr("voice_gateway.session.stream_music_pcm", fake_stream)
+
+    ws = FakeWS()
+    sess = VoiceSession(
+        ws,
+        device_id="dev-hetu",
+        client_id="cid-h",
+        agent_turn_runner=fake_lazy_runner,
+        asr=FakeASR(),
+        tts=FakeTTS(),
+    )
+    await sess._handle_utterance(b"\x00\x00" * 3200)
+    assert resolved_queries == ["河图"]
+    assert any(m.get("type") == "xiaoqi_ui" and m.get("cmd") == "music_start" and m.get("title") == "倾尽天下" for m in ws.sent_json)
+    assert b"opus:HETU" in ws.sent_bytes
+
+
+@pytest.mark.anyio
 async def test_get_lunar_real_calculation():
     """验证农历与节气工具本地 0 延迟精准计算。"""
     from tools.voice_assistant_tools import get_lunar
