@@ -791,8 +791,9 @@ async def test_music_request_extractor_and_hallucination_fallback(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_news_category_detect_and_live_prefetch_injection(monkeypatch):
-    """验证热搜/新闻问句实时预拉取并注入 extra_system，彻底杜绝照抄历史假热搜。"""
+async def test_news_category_detect_and_live_direct_readout(monkeypatch):
+    """验证热搜/新闻问句直连官方/实时源并零幻觉直接播报，同时过滤微博广告位。"""
+    import tools.voice_assistant_tools as vt
     from tools.voice_assistant_tools import detect_news_category
     from voice_gateway.session import VoiceSession
 
@@ -804,7 +805,45 @@ async def test_news_category_detect_and_live_prefetch_injection(monkeypatch):
     assert detect_news_category("别播新闻") is None
     assert detect_news_category("今天天气怎么样") is None
 
-    seen_extra = []
+    # 1) 验证微博官方接口过滤 is_ad 广告位
+    vt._NEWS_CACHE.clear()
+
+    class FakeWeiboResp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {
+                "data": {
+                    "realtime": [
+                        {"word": "2027新年贺词", "is_ad": False, "is_boom": 0},
+                        {"word": "广告推广位", "is_ad": True, "is_boom": 0},
+                        {"word": "湖南卫视跨年演唱会", "is_ad": False, "is_boom": 1},
+                    ]
+                }
+            }
+
+    class FakeWeiboClient:
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None, headers=None):
+            assert "weibo.com/ajax/side/hotSearch" in url
+            return FakeWeiboResp()
+
+    monkeypatch.setattr(vt.httpx, "AsyncClient", FakeWeiboClient)
+    wb = await vt.get_news("微博", 5)
+    assert wb["success"] is True
+    assert [i["title"] for i in wb["items"]] == ["2027新年贺词", "湖南卫视跨年演唱会"]
+
+    # 2) 验证 VoiceSession 直接播报实时热搜，不经易幻觉的 LLM 改写
+    spoken_chunks = []
 
     class FakeWS:
         def __init__(self):
@@ -831,25 +870,28 @@ async def test_news_category_detect_and_live_prefetch_injection(monkeypatch):
 
     class FakeTTS:
         async def stream_synthesize(self, text_iter, *, on_pcm_chunk, on_sentence_start, abort_event, **_kw):
-            _ = [c async for c in text_iter]
+            async for ch in text_iter:
+                spoken_chunks.append(ch)
             return 0
 
     class FakeASR:
         async def transcribe(self, pcm: bytes) -> str:
-            return "今天的微博热搜是啥？"
+            return "微博热搜是啥？"
 
     async def fake_get_news(category="综合", count=5):
         assert category == "微博"
         return {
             "success": True,
             "category": "微博",
-            "items": [{"title": "2027新年贺词", "source": "微博热搜"}],
+            "items": [
+                {"title": "2027新年贺词", "source": "微博热搜"},
+                {"title": "湖南卫视跨年演唱会", "source": "微博热搜"},
+            ],
         }
 
-    async def fake_runner(**kwargs):
-        seen_extra.append(kwargs.get("extra_system") or "")
-        yield {"type": "content", "chunk": "今天微博热搜第一是2027新年贺词。"}
-        yield {"type": "done", "response": "今天微博热搜第一是2027新年贺词。"}
+    async def fake_should_not_run(**kwargs):
+        raise AssertionError("direct news readout must bypass hallucinating LLM")
+        yield  # pragma: no cover
 
     monkeypatch.setattr("voice_gateway.session.get_shared_vad_model", lambda _p: MagicMock())
     monkeypatch.setattr("voice_gateway.session.OpusCodec", FakeCodec)
@@ -859,14 +901,15 @@ async def test_news_category_detect_and_live_prefetch_injection(monkeypatch):
         FakeWS(),
         device_id="dev-news",
         client_id="cid-n",
-        agent_turn_runner=fake_runner,
+        agent_turn_runner=fake_should_not_run,
         asr=FakeASR(),
         tts=FakeTTS(),
     )
     await sess._handle_utterance(b"\x00\x00" * 3200)
-    assert len(seen_extra) == 1
-    assert "2027新年贺词" in seen_extra[0]
-    assert "严禁引用历史对话中的旧热搜" in seen_extra[0]
+    joined = "".join(spoken_chunks)
+    assert "2027新年贺词" in joined
+    assert "湖南卫视跨年演唱会" in joined
+    assert "阿嬷" not in joined
 
 
 @pytest.mark.anyio

@@ -469,33 +469,57 @@ class VoiceSession:
                     f"query={direct_music_query!r} -> track={direct_music_track.display_name}"
                 )
 
-        # 实时新闻/热搜直查注入：避免小模型偷懒照抄几天前历史对话里的假热搜，且省去一次工具往返 (~1.5s)
-        extra_sys = self.active_role_prompt
-        if not direct_music_resolved and not should_close_after_turn:
-            news_cat = detect_news_category(user_text)
-            if news_cat:
-                try:
-                    news_res = await get_news(category=news_cat, count=5)
-                except Exception as exc:
-                    news_res = {"success": False, "error": str(exc)}
-                if news_res.get("success") and news_res.get("items"):
-                    lines = "\n".join(
-                        f"- {it.get('title')}（{it.get('source')}）"
-                        for it in news_res["items"][:5]
-                        if it.get("title")
-                    )
-                    news_block = (
-                        f"【本轮实时「{news_cat}」热搜/新闻结果，已刚刚抓取成功】\n"
-                        f"{lines}\n"
-                        "请严格只基于上述本轮实时标题，用简短自然的纯口语播报前 3 到 5 条，"
-                        "严禁编造、严禁使用 Markdown 列表或加粗符号、严禁引用历史对话中的旧热搜。"
-                    )
-                    extra_sys = f"{extra_sys}\n\n{news_block}".strip() if extra_sys else news_block
-                    logger.info(
-                        f"[voice_session] 已实时预拉取新闻 category={news_cat} count={len(news_res['items'])}"
-                    )
+        # 实时新闻/热搜直通播报：直接用官方/实时源标题生成纯口语播报，彻底杜绝大模型脱离数据胡编旧热搜，并省去一次 LLM 往返
+        direct_news_cat = (
+            detect_news_category(user_text)
+            if (not direct_music_resolved and not should_close_after_turn)
+            else None
+        )
+        direct_news_res: Optional[dict] = None
+        if direct_news_cat:
+            try:
+                direct_news_res = await get_news(category=direct_news_cat, count=5)
+            except Exception as exc:
+                direct_news_res = {"success": False, "error": str(exc)}
+            titles_log = [it.get("title") for it in (direct_news_res.get("items") or [])[:5]]
+            logger.info(
+                f"[voice_session] 命中实时新闻直通 category={direct_news_cat} "
+                f"ok={direct_news_res.get('success')} titles={titles_log}"
+            )
 
         async def _agent_text_stream() -> AsyncIterator[str]:
+            if direct_news_cat is not None:
+                items = [
+                    str(it.get("title") or "").strip()
+                    for it in ((direct_news_res or {}).get("items") or [])
+                    if str(it.get("title") or "").strip()
+                ]
+                if (direct_news_res or {}).get("success") and items:
+                    label_map = {
+                        "微博": "微博热搜",
+                        "知乎": "知乎热榜",
+                        "科技": "科技热点",
+                        "财经": "财经新闻",
+                        "综合": "热点新闻",
+                    }
+                    label = label_map.get(direct_news_cat, f"{direct_news_cat}新闻")
+                    spoken_titles = items[:5] if direct_news_cat in {"微博", "知乎"} else items[:3]
+                    if len(spoken_titles) >= 2:
+                        body = "，".join(
+                            f"第{i + 1}条是{t}" for i, t in enumerate(spoken_titles)
+                        )
+                    else:
+                        body = spoken_titles[0]
+                    speech = f"刚刚查到的{label}：{body}。想细聊哪一条随时告诉我。"
+                    em = "surprised" if direct_news_cat in {"微博", "知乎"} else "neutral"
+                else:
+                    speech = f"抱歉，刚刚没拉到最新的{direct_news_cat}消息，稍后再试一次吧。"
+                    em = "sad"
+                if not abort_event.is_set():
+                    await self.send_emotion(em, force=True)
+                    yield speech
+                return
+
             if direct_music_resolved:
                 if direct_music_track is not None:
                     note = "（试听版）" if direct_music_track.is_trial else ""
@@ -535,7 +559,7 @@ class VoiceSession:
                 session_id=self.agent_session_id,
                 user_text=user_text,
                 model=voice_model,
-                extra_system=extra_sys,
+                extra_system=self.active_role_prompt,
                 mcp_bridge=self.mcp_bridge,
                 client_ip=self.client_ip,
                 voice_session=self,

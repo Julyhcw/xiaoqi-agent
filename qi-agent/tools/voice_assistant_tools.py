@@ -460,10 +460,29 @@ async def get_news(category: str = "综合", count: int = 5) -> Dict[str, Any]:
                 except Exception as exc:
                     errors.append(f"{sid}: {exc}")
         elif norm_cat == "weibo":
+            # 优先直连微博官方实时热搜接口（过滤广告位），失败再降级 newsnow
             try:
-                items = await _fetch_newsnow(client, "weibo", "微博热搜", 8)
+                r = await client.get(
+                    "https://weibo.com/ajax/side/hotSearch",
+                    headers={"User-Agent": "Mozilla/5.0", "Referer": "https://weibo.com/"},
+                )
+                r.raise_for_status()
+                realtime = ((r.json().get("data") or {}).get("realtime")) or []
+                for it in realtime:
+                    if it.get("is_ad"):
+                        continue
+                    title = _clean_text(it.get("word") or it.get("note"), 90)
+                    if title:
+                        items.append({"title": title, "summary": "", "source": "微博热搜"})
+                        if len(items) >= 8:
+                            break
             except Exception as exc:
-                errors.append(f"weibo: {exc}")
+                errors.append(f"weibo_ajax: {exc}")
+            if not items:
+                try:
+                    items = await _fetch_newsnow(client, "weibo", "微博热搜", 8)
+                except Exception as exc:
+                    errors.append(f"weibo_newsnow: {exc}")
         elif norm_cat == "zhihu":
             try:
                 items = await _fetch_newsnow(client, "zhihu", "知乎热榜", 8)
