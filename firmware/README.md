@@ -5,12 +5,17 @@
 ## 改动清单
 
 ### 补丁改动（`xiaoqi_esp32s3.patch`）
-1. **全双工 I2S 双声道输出** (`main/audio/codecs/no_audio_codec.cc`)：TX 槽位改为 `I2S_STD_SLOT_BOTH`，确保 MAX98357A 无论 SD_MODE 接左/右/混音都能正常发声。
-2. **Duplex I2S 采样率对齐 + 横屏 320×240 配置** (`main/boards/bread-compact-wifi-lcd/config.h`)：注释 `AUDIO_I2S_METHOD_SIMPLEX` 启用全双工，输入输出统一 `24000Hz`；`CONFIG_LCD_ST7789_240X320` 切换为横屏 `320×240`（`DISPLAY_SWAP_XY true`、`DISPLAY_MIRROR_X true`、`DISPLAY_MIRROR_Y false`，保持 `DISPLAY_SPI_MODE 0` / `DISPLAY_INVERT_COLOR true` / `RGB` 顺序）。
-3. **2.4" ST7789 SPI 稳定性 + 双击换台快捷键** (`main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc`)：SPI 时钟降为 `10MHz`（适配杜邦线/紧凑载板走线）并增加面板初始化校验日志；保留 `BOOT` 单击对话，新增 `BOOT` 双击本地循环切换频道（`CH1 萌宠 → CH2 时钟 → CH3 番茄钟 → CH1`，带老电视雪花转场）。
-4. **实时音频能量与 16 频段频谱采样** (`main/audio/audio_service.cc`)：在 `codec_->OutputData(task.pcm)` 前调用零分配、无锁 Goertzel 16 频段采样 `XiaoqiTvUi::FeedOutputPcm(...)`，驱动说话口型与音乐频谱。
-5. **Display / Application 集成** (`main/display/lcd_display.cc`, `main/application.cc`, `main/CMakeLists.txt`)：在 `320×240` `LcdDisplay` 上挂载复古小电视 UI，绑定主题中文字体（`assets.Apply()` 后自动切到 `font_noto_sans_common_16_4.bin` 避免缺字方块）；在 `application.cc` 完整解析 `type: "xiaoqi_ui"`（`channel` / `dashboard` / `pomodoro_start` / `pomodoro_stop` / `music_start` / `music_stop`）与 `type: "llm"` 19 种情绪，番茄钟结束播放 `OGG_SUCCESS`。
-6. **自定义唤醒词「你好小柒」** (`sdkconfig.defaults.xiaoqi`)：启用 ESP-SR MultiNet7（`ni hao xiao qi`，阈值 `20`）。
+1. **彻底去小智化命名** (`CMakeLists.txt`, `main/boards/common/wifi_board.cc`)：
+   - CMake 工程名改为 `project(xiaoqi)`，编译产物与 `flash_args` 输出改为 `build/xiaoqi.bin`。
+   - 配网热点 AP 名称与路由器 DHCP 主机名前缀改为 `"Xiaoqi"`（例如 `Xiaoqi-3104`）。
+2. **全双工 I2S 双声道输出 + 软件 AEC 回环参考** (`main/audio/codecs/no_audio_codec.h`, `main/audio/codecs/no_audio_codec.cc`)：
+   - TX 槽位改为 `I2S_STD_SLOT_BOTH`，确保 MAX98357A 无论 SD_MODE 接左/右/混音都能正常发声。
+   - 启用 `XIAOQI_SOFTWARE_AEC` 后，`NoAudioCodecDuplex` 将音量缩放后的 TX PCM（240 采样分块）推送到 PSRAM 环形参考缓冲（16384 采样 ≈ 682ms，零内部 SRAM 开销），并在 `Read()` 中与 ICS43434 麦克风数据交错成 `MR` 双通道，经 `esp_ae_rate_cvt` 同步重采样到 16kHz 送入 ESP-SR FD AEC（`AEC_MODE_FD_LOW_COST` + `AEC_NLP_LEVEL_VERYAGGR`），显著提升播放音乐时的「你好小柒」语音打断能力（同时保留 `features.aec=false`，避免残留回声误触发云端 VAD）。
+3. **Duplex I2S 采样率对齐 + 横屏 320×240 配置** (`main/boards/bread-compact-wifi-lcd/config.h`)：注释 `AUDIO_I2S_METHOD_SIMPLEX` 启用全双工，输入输出统一 `24000Hz`，定义 `#define XIAOQI_SOFTWARE_AEC 1`；`CONFIG_LCD_ST7789_240X320` 切换为横屏 `320×240`（`DISPLAY_SWAP_XY true`、`DISPLAY_MIRROR_X true`、`DISPLAY_MIRROR_Y false`，保持 `DISPLAY_SPI_MODE 0` / `DISPLAY_INVERT_COLOR true` / `RGB` 顺序）。
+4. **2.4" ST7789 SPI 稳定性 + 双击换台快捷键** (`main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc`)：SPI 时钟降为 `10MHz`（适配杜邦线/紧凑载板走线）并增加面板初始化校验日志；构造 `NoAudioCodecDuplex` 时传入 `XIAOQI_SOFTWARE_AEC`；保留 `BOOT` 单击对话，新增 `BOOT` 双击本地循环切换频道（`CH1 萌宠 → CH2 时钟 → CH3 番茄钟 → CH1`，带老电视雪花转场）。
+5. **实时音频能量与 16 频段频谱采样** (`main/audio/audio_service.cc`)：在 `codec_->OutputData(task.pcm)` 前调用零分配、无锁 Goertzel 16 频段采样 `XiaoqiTvUi::FeedOutputPcm(...)`，驱动说话口型与音乐频谱；并将 `audio_output` 任务栈提升到 `2048 * 3`（6KB）避免播放音频时栈溢出。
+6. **Display / Application 集成** (`main/display/lcd_display.cc`, `main/application.cc`, `main/CMakeLists.txt`)：在 `320×240` `LcdDisplay` 上挂载复古小电视 UI，绑定主题中文字体（`assets.Apply()` 后自动切到 `font_noto_sans_common_16_4.bin` 避免缺字方块）；在 `application.cc` 完整解析 `type: "xiaoqi_ui"`（`channel` / `dashboard` / `pomodoro_start` / `pomodoro_stop` / `music_start` / `music_stop`）与 `type: "llm"` 19 种情绪，番茄钟结束播放 `OGG_SUCCESS`。
+7. **自定义唤醒词「你好小柒」** (`sdkconfig.defaults.xiaoqi`)：启用 ESP-SR MultiNet7（`ni hao xiao qi`，阈值 `14`）。
 
 ### 新增源文件（`firmware/src/`）
 - `firmware/src/display/xiaoqi_tv_ui.h`

@@ -1,3 +1,13 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e9d306b..2dbc06c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -10,4 +10,4 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+ idf_build_set_property(MINIMAL_BUILD ON)
+ 
+ set(PROJECT_VER "2.6.1")
+-project(xiaozhi)
++project(xiaoqi)
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
 index 2e46a3d..f867caf 100644
 --- a/main/CMakeLists.txt
@@ -161,10 +171,55 @@ index a3248a1..881f247 100644
  
          /* Update the last output time */
 diff --git a/main/audio/codecs/no_audio_codec.cc b/main/audio/codecs/no_audio_codec.cc
-index 14256df..6a1ba8b 100644
+index 14256df..9130943 100644
 --- a/main/audio/codecs/no_audio_codec.cc
 +++ b/main/audio/codecs/no_audio_codec.cc
-@@ -71,6 +71,12 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
+@@ -1,6 +1,8 @@
+ #include "no_audio_codec.h"
+ 
++#include <esp_heap_caps.h>
+ #include <esp_log.h>
++#include <algorithm>
+ #include <cmath>
+ #include <cstdint>
+ #include <cstring>
+@@ -16,11 +18,34 @@ NoAudioCodec::~NoAudioCodec() {
+     }
+ }
+ 
+-NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din) {
++NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din, bool enable_software_aec) {
+     duplex_ = true;
+     input_sample_rate_ = input_sample_rate;
+     output_sample_rate_ = output_sample_rate;
+ 
++    if (enable_software_aec) {
++        ref_ring_ = static_cast<int16_t*>(
++            heap_caps_malloc(kRefRingCapacity * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
++        const char* mem_loc = "PSRAM";
++        if (ref_ring_ == nullptr) {
++            ref_ring_ = static_cast<int16_t*>(
++                heap_caps_malloc(kRefRingCapacity * sizeof(int16_t), MALLOC_CAP_8BIT));
++            mem_loc = "RAM";
++        }
++        if (ref_ring_ != nullptr) {
++            memset(ref_ring_, 0, kRefRingCapacity * sizeof(int16_t));
++            software_aec_ref_ = true;
++            input_reference_ = true;
++            input_channels_ = 2;
++            tx_buf_.reserve(AUDIO_CODEC_DMA_FRAME_NUM);
++            rx_buf_.reserve(AUDIO_CODEC_DMA_FRAME_NUM);
++            ESP_LOGI(TAG, "Software AEC loopback enabled (MR 2ch, ref_ring=%u samples in %s)",
++                     static_cast<unsigned>(kRefRingCapacity), mem_loc);
++        } else {
++            ESP_LOGW(TAG, "Software AEC ref buffer alloc failed; falling back to mono mic");
++        }
++    }
++
+     i2s_chan_config_t chan_cfg = {
+         .id = XIAOZHI_I2S_PORT(0),
+         .role = I2S_ROLE_MASTER,
+@@ -71,11 +96,148 @@ NoAudioCodecDuplex::NoAudioCodecDuplex(int input_sample_rate, int output_sample_
          }
      };
      ESP_ERROR_CHECK(i2s_channel_init_std_mode(tx_handle_, &std_cfg));
@@ -177,8 +232,182 @@ index 14256df..6a1ba8b 100644
      InitTxDmaTracking(chan_cfg);
      ESP_ERROR_CHECK(i2s_channel_init_std_mode(rx_handle_, &std_cfg));
      ESP_LOGI(TAG, "Duplex channels created");
+ }
+ 
++NoAudioCodecDuplex::~NoAudioCodecDuplex() {
++    if (ref_ring_ != nullptr) {
++        heap_caps_free(ref_ring_);
++        ref_ring_ = nullptr;
++    }
++}
++
++void NoAudioCodecDuplex::PushReferenceSamples(const int16_t* samples, size_t count) {
++    if (ref_ring_ == nullptr || count == 0) {
++        return;
++    }
++    std::lock_guard<std::mutex> lock(ref_mutex_);
++    if (count > kMaxRefLeadSamples) {
++        samples += (count - kMaxRefLeadSamples);
++        count = kMaxRefLeadSamples;
++    }
++    if (ref_count_ + count > kMaxRefLeadSamples) {
++        size_t drop = (ref_count_ + count) - kMaxRefLeadSamples;
++        ref_tail_ = (ref_tail_ + drop) % kRefRingCapacity;
++        ref_count_ -= drop;
++        ++ref_overflow_count_;
++        if ((ref_overflow_count_ % 50) == 1) {
++            ESP_LOGW(TAG, "Software AEC ref ring overflow (count=%u, dropped=%u)",
++                     static_cast<unsigned>(ref_overflow_count_), static_cast<unsigned>(drop));
++        }
++    }
++    size_t first = std::min(count, kRefRingCapacity - ref_head_);
++    memcpy(ref_ring_ + ref_head_, samples, first * sizeof(int16_t));
++    if (count > first) {
++        memcpy(ref_ring_, samples + first, (count - first) * sizeof(int16_t));
++    }
++    ref_head_ = (ref_head_ + count) % kRefRingCapacity;
++    ref_count_ += count;
++}
++
++void NoAudioCodecDuplex::PopReferenceSamplesInterleaved(int16_t* dest, size_t frames) {
++    std::lock_guard<std::mutex> lock(ref_mutex_);
++    size_t from_ring = std::min(frames, ref_count_);
++    for (size_t i = 0; i < from_ring; ++i) {
++        dest[2 * i + 1] = ref_ring_[ref_tail_];
++        ref_tail_ = (ref_tail_ + 1) % kRefRingCapacity;
++    }
++    ref_count_ -= from_ring;
++    for (size_t i = from_ring; i < frames; ++i) {
++        dest[2 * i + 1] = 0;
++    }
++}
++
++void NoAudioCodecDuplex::ClearReferenceBuffer() {
++    std::lock_guard<std::mutex> lock(ref_mutex_);
++    ref_head_ = 0;
++    ref_tail_ = 0;
++    ref_count_ = 0;
++}
++
++int NoAudioCodecDuplex::Write(const int16_t* data, int samples) {
++    if (!software_aec_ref_) {
++        return NoAudioCodec::Write(data, samples);
++    }
++    std::lock_guard<std::mutex> lock(data_if_mutex_);
++    if (tx_buf_.size() < AUDIO_CODEC_DMA_FRAME_NUM) {
++        tx_buf_.resize(AUDIO_CODEC_DMA_FRAME_NUM);
++    }
++
++    int32_t volume_factor = pow(double(output_volume_) / 100.0, 2) * 65536;
++    size_t total_bytes_written = 0;
++    int offset = 0;
++    while (offset < samples) {
++        int chunk = std::min(samples - offset, AUDIO_CODEC_DMA_FRAME_NUM);
++        for (int i = 0; i < chunk; ++i) {
++            int64_t temp = int64_t(data[offset + i]) * volume_factor;
++            int32_t val;
++            if (temp > INT32_MAX) {
++                val = INT32_MAX;
++            } else if (temp < INT32_MIN) {
++                val = INT32_MIN;
++            } else {
++                val = static_cast<int32_t>(temp);
++            }
++            tx_buf_[i] = val;
++            ref_chunk_[i] = static_cast<int16_t>(val >> 16);
++        }
++        // Push post-volume reference right before queueing into TX DMA so ref
++        // stays strictly causal (leads speaker acoustic echo by DMA depth).
++        if (input_enabled_) {
++            PushReferenceSamples(ref_chunk_, static_cast<size_t>(chunk));
++        }
++        size_t bytes_written = 0;
++        ESP_ERROR_CHECK(i2s_channel_write(tx_handle_, tx_buf_.data(), chunk * sizeof(int32_t),
++                                          &bytes_written, portMAX_DELAY));
++        total_bytes_written += bytes_written;
++        offset += chunk;
++    }
++    RecordTxWrite();
++    return static_cast<int>(total_bytes_written / sizeof(int32_t));
++}
++
++int NoAudioCodecDuplex::Read(int16_t* dest, int samples) {
++    if (!software_aec_ref_) {
++        return NoAudioCodec::Read(dest, samples);
++    }
++    int frames = samples / 2;
++    if (frames <= 0) {
++        return 0;
++    }
++    if (rx_buf_.size() < static_cast<size_t>(frames)) {
++        rx_buf_.resize(static_cast<size_t>(frames));
++    }
++
++    size_t bytes_read = 0;
++    constexpr uint32_t kReadTimeoutMs = 200;
++    if (i2s_channel_read(rx_handle_, rx_buf_.data(), frames * sizeof(int32_t), &bytes_read, kReadTimeoutMs) != ESP_OK) {
++        return 0;
++    }
++
++    int read_frames = static_cast<int>(bytes_read / sizeof(int32_t));
++    for (int i = 0; i < read_frames; ++i) {
++        int32_t value = rx_buf_[i] >> 12;
++        dest[2 * i] = (value > INT16_MAX) ? INT16_MAX : (value < -INT16_MAX) ? -INT16_MAX : static_cast<int16_t>(value);
++    }
++    PopReferenceSamplesInterleaved(dest, static_cast<size_t>(read_frames));
++    return read_frames * 2;
++}
++
++void NoAudioCodecDuplex::EnableOutput(bool enable) {
++    if (software_aec_ref_) {
++        ClearReferenceBuffer();
++    }
++    NoAudioCodec::EnableOutput(enable);
++}
++
+ 
+ NoAudioCodecSimplex::NoAudioCodecSimplex(int input_sample_rate, int output_sample_rate, gpio_num_t spk_bclk, gpio_num_t spk_ws, gpio_num_t spk_dout, gpio_num_t mic_sck, gpio_num_t mic_ws, gpio_num_t mic_din) {
+     duplex_ = false;
+diff --git a/main/audio/codecs/no_audio_codec.h b/main/audio/codecs/no_audio_codec.h
+index 55c9659..e38a433 100644
+--- a/main/audio/codecs/no_audio_codec.h
++++ b/main/audio/codecs/no_audio_codec.h
+@@ -40,7 +40,32 @@ public:
+ 
+ class NoAudioCodecDuplex : public NoAudioCodec {
+ public:
+-    NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din);
++    NoAudioCodecDuplex(int input_sample_rate, int output_sample_rate, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din, bool enable_software_aec = false);
++    ~NoAudioCodecDuplex() override;
++
++protected:
++    int Write(const int16_t* data, int samples) override;
++    int Read(int16_t* dest, int samples) override;
++    void EnableOutput(bool enable) override;
++
++private:
++    static constexpr size_t kRefRingCapacity = 16384;   // ~682ms @ 24kHz
++    static constexpr size_t kMaxRefLeadSamples = 9600;  // ~400ms safety cap
++
++    void PushReferenceSamples(const int16_t* samples, size_t count);
++    void PopReferenceSamplesInterleaved(int16_t* dest, size_t frames);
++    void ClearReferenceBuffer();
++
++    bool software_aec_ref_ = false;
++    int16_t* ref_ring_ = nullptr;
++    size_t ref_head_ = 0;
++    size_t ref_tail_ = 0;
++    size_t ref_count_ = 0;
++    uint32_t ref_overflow_count_ = 0;
++    std::mutex ref_mutex_;
++    std::vector<int32_t> tx_buf_;
++    std::vector<int32_t> rx_buf_;
++    int16_t ref_chunk_[AUDIO_CODEC_DMA_FRAME_NUM] = {};
+ };
+ 
+ class NoAudioCodecSimplex : public NoAudioCodec {
 diff --git a/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc b/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
-index 431cc43..279a5a9 100644
+index 431cc43..9c39cf7 100644
 --- a/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
 +++ b/main/boards/bread-compact-wifi-lcd/compact_wifi_board_lcd.cc
 @@ -1,6 +1,7 @@
@@ -221,11 +450,26 @@ index 431cc43..279a5a9 100644
      }
  
      // 物联网初始化，添加对 AI 可见设备
+@@ -162,7 +166,13 @@ public:
+             AUDIO_I2S_SPK_GPIO_BCLK, AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT, AUDIO_I2S_MIC_GPIO_SCK, AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
+ #else
+         static NoAudioCodecDuplex audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+-            AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN);
++            AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN,
++#ifdef XIAOQI_SOFTWARE_AEC
++            true
++#else
++            false
++#endif
++        );
+ #endif
+         return &audio_codec;
+     }
 diff --git a/main/boards/bread-compact-wifi-lcd/config.h b/main/boards/bread-compact-wifi-lcd/config.h
-index 12d3802..46a36ae 100644
+index 12d3802..38138f3 100644
 --- a/main/boards/bread-compact-wifi-lcd/config.h
 +++ b/main/boards/bread-compact-wifi-lcd/config.h
-@@ -3,11 +3,12 @@
+@@ -3,11 +3,15 @@
  
  #include <driver/gpio.h>
  
@@ -234,13 +478,16 @@ index 12d3802..46a36ae 100644
 +#define AUDIO_INPUT_SAMPLE_RATE  24000
  #define AUDIO_OUTPUT_SAMPLE_RATE 24000
  
++// 软件 AEC 回环参考通道：将 MAX98357A 输出 PCM 回环给 ESP-SR FD AEC，提升播放音乐时的「你好小柒」打断率
++#define XIAOQI_SOFTWARE_AEC 1
++
  // 如果使用 Duplex I2S 模式，请注释下面一行
 -#define AUDIO_I2S_METHOD_SIMPLEX
 +// #define AUDIO_I2S_METHOD_SIMPLEX
  
  #ifdef AUDIO_I2S_METHOD_SIMPLEX
  
-@@ -45,11 +46,11 @@
+@@ -45,11 +49,11 @@
  
  #ifdef CONFIG_LCD_ST7789_240X320
  #define LCD_TYPE_ST7789_SERIAL
@@ -256,6 +503,19 @@ index 12d3802..46a36ae 100644
  #define DISPLAY_INVERT_COLOR    true
  #define DISPLAY_RGB_ORDER  LCD_RGB_ELEMENT_ORDER_RGB
  #define DISPLAY_OFFSET_X  0
+diff --git a/main/boards/common/wifi_board.cc b/main/boards/common/wifi_board.cc
+index d7fa51d..bc68dd0 100644
+--- a/main/boards/common/wifi_board.cc
++++ b/main/boards/common/wifi_board.cc
+@@ -55,7 +55,7 @@ void WifiBoard::StartNetwork() {
+ 
+     // Initialize WiFi manager
+     WifiManagerConfig config;
+-    config.ssid_prefix = "Xiaozhi";
++    config.ssid_prefix = "Xiaoqi";
+     config.language = Lang::CODE;
+     config.advanced_groups = MakeXiaozhiPortalSettings();
+ 
 diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
 index 7be9bad..ee85605 100644
 --- a/main/display/lcd_display.cc
